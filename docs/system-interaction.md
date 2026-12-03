@@ -196,7 +196,8 @@ sequenceDiagram
 | `POST /auth/register\|login\|refresh\|logout` | ✓ | ✓ | есть |
 | `GET /auth/me` | ✓ | ✓ | есть |
 | `POST/GET/DELETE /documents` | — | ✓ | есть |
-| чаты / сообщения | ✓ | ✓ | план |
+| `POST/GET/PATCH/DELETE /chats` | ✓ (свои) | ✓ (свои) | есть |
+| сообщения / RAG | ✓ | ✓ | план |
 | `GET /health` | публично | публично | есть |
 
 ---

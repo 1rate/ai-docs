@@ -39,7 +39,7 @@ flowchart TB
   subgraph API["Backend FastAPI"]
     AUTH[Auth]
     DOCS[Documents API]
-    CHAT[Chats API — план]
+    CHAT[Chats API]
   end
 
   subgraph Async["Фон"]
@@ -147,7 +147,8 @@ flowchart TB
 | Auth (register/login/refresh/logout, cookies) | есть |
 | Rate limit (login/register/refresh по IP; upload по user) | есть |
 | Documents CRUD + очередь + worker индексации | есть |
-| Chats + RAG answer | план |
+| Chats CRUD | есть |
+| Messages + RAG answer | план |
 | LiteLLM / Langfuse / Presidio / LangGraph / LangChain | план |
 
 ## Контракт для фронта

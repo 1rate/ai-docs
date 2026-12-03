@@ -9,3 +9,5 @@ def test_openapi_contains_core_paths() -> None:
     assert "/api/v1/auth/refresh" in paths
     assert "/api/v1/auth/logout" in paths
     assert "/api/v1/documents" in paths
+    assert "/api/v1/chats" in paths
+    assert "/api/v1/chats/{chat_id}" in paths
