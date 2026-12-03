@@ -162,7 +162,7 @@ sequenceDiagram
 
 ---
 
-## Поток: чат + RAG (план)
+## Поток: чат + RAG (реализовано, MVP)
 
 ```mermaid
 sequenceDiagram
@@ -197,7 +197,7 @@ sequenceDiagram
 | `GET /auth/me` | ✓ | ✓ | есть |
 | `POST/GET/DELETE /documents` | — | ✓ | есть |
 | `POST/GET/PATCH/DELETE /chats` | ✓ (свои) | ✓ (свои) | есть |
-| сообщения / RAG | ✓ | ✓ | план |
+| `GET/POST /chats/{id}/messages` | ✓ (свои) | ✓ (свои) | есть |
 | `GET /health` | публично | публично | есть |
 
 ---

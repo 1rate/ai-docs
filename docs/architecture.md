@@ -111,14 +111,15 @@ flowchart TB
    - статус `ready` / `failed`.
 4. Удаление: Postgres (+ cascade чанков) + Qdrant по `document_id` + MinIO.
 
-### B. Чат с RAG (план)
+### B. Чат с RAG (реализовано, MVP)
 
-1. User/Admin: сообщение в чат.
+1. User/Admin: `POST /chats/{id}/messages`.
 2. Сохранить user-message в Postgres.
 3. Embedding вопроса → top-k в Qdrant.
 4. Prompt: system («только по контексту») + чанки + последние N сообщений.
-5. *(позже: Presidio на входе/контексте; Langfuse на generation; при сложной логике — LangGraph)*.
-6. LLM → ответ + sources → Postgres → клиент.
+5. LLM → structured `LegalAnswer` (answer + citations) → Postgres.
+6. SSE клиенту: `token` → `citation` → `done` / `error`.
+7. `GET /chats/{id}/messages` — история с вложенными citations.
 
 ## Хранилища: зачем разделены
 
@@ -148,7 +149,7 @@ flowchart TB
 | Rate limit (login/register/refresh по IP; upload по user) | есть |
 | Documents CRUD + очередь + worker индексации | есть |
 | Chats CRUD | есть |
-| Messages + RAG answer | план |
+| Messages + RAG answer (SSE + citations) | есть |
 | LiteLLM / Langfuse / Presidio / LangGraph / LangChain | план |
 
 ## Контракт для фронта

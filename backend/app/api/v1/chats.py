@@ -1,15 +1,25 @@
+import json
 import uuid
+from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.api.deps import get_current_user
 from app.db.session import get_db
-from app.models.chat import Chat
+from app.models.chat import Chat, Message
+from app.models.citation import Citation
+from app.models.enums import MessageRole
 from app.models.user import User
 from app.schemas.chat import ChatCreate, ChatListResponse, ChatRead, ChatUpdate
+from app.schemas.message import MessageCreate, MessageListResponse
+from app.services.llm import LlmCompletionError
+from app.services.rag import answer_question
 
 router = APIRouter(prefix="/chats", tags=["chats"])
 
@@ -27,6 +37,10 @@ async def _get_owned_chat(
     if chat is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found")
     return chat
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
 
 
 @router.post("", response_model=ChatRead, status_code=status.HTTP_201_CREATED)
@@ -111,3 +125,151 @@ async def delete_chat(
     chat = await _get_owned_chat(db, chat_id=chat_id, user_id=user.id)
     await db.delete(chat)
     await db.commit()
+
+
+@router.get("/{chat_id}/messages", response_model=MessageListResponse)
+async def list_messages(
+    chat_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> MessageListResponse:
+    await _get_owned_chat(db, chat_id=chat_id, user_id=user.id)
+    result = await db.execute(
+        select(Message)
+        .where(Message.chat_id == chat_id)
+        .options(selectinload(Message.citations))
+        .order_by(Message.created_at.asc())
+    )
+    items = list(result.scalars().unique().all())
+    return MessageListResponse(items=items)
+
+
+@router.post("/{chat_id}/messages")
+async def create_message(
+    chat_id: uuid.UUID,
+    body: MessageCreate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> StreamingResponse:
+    chat = await _get_owned_chat(db, chat_id=chat_id, user_id=user.id)
+    content = body.content.strip()
+    if not content:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Message content is empty",
+        )
+
+    now = datetime.now(timezone.utc)
+    user_message = Message(
+        chat_id=chat.id,
+        role=MessageRole.user,
+        content=content,
+    )
+    db.add(user_message)
+    chat.last_message_at = now
+    if not chat.title:
+        chat.title = content[:80]
+    await db.commit()
+    await db.refresh(user_message)
+
+    events: list[str] = []
+    try:
+        rag = await answer_question(db, chat_id=chat.id, question=content)
+
+        assistant = Message(
+            chat_id=chat.id,
+            role=MessageRole.assistant,
+            content=rag.answer,
+            parent_message_id=user_message.id,
+            variant_index=0,
+            model_name=rag.telemetry.model_name,
+            prompt_tokens=rag.telemetry.prompt_tokens,
+            completion_tokens=rag.telemetry.completion_tokens,
+            cost=rag.telemetry.cost,
+            cost_currency=rag.telemetry.cost_currency,
+            latency_ms=rag.telemetry.latency_ms,
+            raw_request=rag.raw_request,
+            raw_response=rag.raw_response,
+        )
+        db.add(assistant)
+        await db.flush()
+
+        for position, citation in enumerate(rag.citations):
+            db.add(
+                Citation(
+                    message_id=assistant.id,
+                    chunk_id=citation.chunk_id,
+                    document_id=citation.document_id,
+                    source_text=citation.source_text,
+                    relevance_score=citation.relevance_score,
+                    position=position,
+                )
+            )
+
+        chat.last_message_at = datetime.now(timezone.utc)
+        await db.commit()
+
+        chunk_size = 48
+        for start in range(0, len(rag.answer), chunk_size):
+            events.append(_sse("token", {"content": rag.answer[start : start + chunk_size]}))
+
+        for position, citation in enumerate(rag.citations):
+            events.append(
+                _sse(
+                    "citation",
+                    {
+                        "chunk_id": str(citation.chunk_id),
+                        "document_id": str(citation.document_id),
+                        "source_text": citation.source_text,
+                        "relevance_score": citation.relevance_score,
+                        "position": position,
+                    },
+                )
+            )
+
+        events.append(
+            _sse(
+                "done",
+                {
+                    "user_message_id": str(user_message.id),
+                    "message_id": str(assistant.id),
+                    "telemetry": rag.telemetry.model_dump(mode="json"),
+                },
+            )
+        )
+    except (LlmCompletionError, RuntimeError, ValueError) as exc:
+        await db.rollback()
+        events.append(
+            _sse(
+                "error",
+                {
+                    "detail": str(exc),
+                    "user_message_id": str(user_message.id),
+                },
+            )
+        )
+    except Exception as exc:
+        await db.rollback()
+        events.append(
+            _sse(
+                "error",
+                {
+                    "detail": f"Unexpected error: {exc.__class__.__name__}",
+                    "user_message_id": str(user_message.id),
+                },
+            )
+        )
+
+    async def event_stream() -> AsyncIterator[str]:
+        for event in events:
+            yield event
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     embedding_dimensions: int = 1536
     chunk_size: int = 1000
     chunk_overlap: int = 200
+    rag_top_k: int = 5
+    chat_history_limit: int = 10
 
     jwt_secret_key: str = "dev-change-me-in-production-min-32-chars"
     jwt_algorithm: str = "HS256"
