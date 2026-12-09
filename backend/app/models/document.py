@@ -82,10 +82,11 @@ class Document(Base):
         "DocumentChunk",
         back_populates="document",
         cascade="all, delete-orphan",
+        passive_deletes=True,
     )
     index_statuses = relationship(
         "DocumentIndexStatus",
         back_populates="document",
         cascade="all, delete-orphan",
     )
-    citations = relationship("Citation", back_populates="document")
+    citations = relationship("Citation", back_populates="document", passive_deletes=True)

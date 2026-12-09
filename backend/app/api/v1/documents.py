@@ -194,13 +194,18 @@ async def delete_document(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
     storage_key = document.storage_key
+    try:
+        await qdrant_store.delete_by_document_id(document_id)
+    except Exception as exc:
+        logger.warning("Failed to delete vectors for document %s", document_id, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to delete document vectors, retry",
+        ) from exc
+
     await db.delete(document)
     await db.commit()
 
-    try:
-        await qdrant_store.delete_by_document_id(document_id)
-    except Exception:
-        logger.warning("Failed to delete vectors for document %s", document_id, exc_info=True)
     try:
         await asyncio.to_thread(minio_storage.delete_file, storage_key)
     except Exception:

@@ -66,4 +66,4 @@ class DocumentChunk(Base):
     )
 
     document = relationship("Document", back_populates="chunks")
-    citations = relationship("Citation", back_populates="chunk")
+    citations = relationship("Citation", back_populates="chunk", passive_deletes=True)
