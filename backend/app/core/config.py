@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     llm_api_base: str = "https://api.openai.com/v1"
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
+    llm_timeout_seconds: float = 75.0
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
     chunk_size: int = 1000
@@ -55,6 +56,8 @@ class Settings(BaseSettings):
     rate_limit_refresh_window_seconds: int = 60
     rate_limit_documents_upload_limit: int = 20
     rate_limit_documents_upload_window_seconds: int = 3600
+    rate_limit_chat_limit: int = 10
+    rate_limit_chat_window_seconds: int = 60
 
     @property
     def cors_origins_list(self) -> list[str]:

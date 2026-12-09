@@ -84,16 +84,6 @@ def _to_rag_citations(
             )
         )
 
-    if not citations:
-        for chunk_id, meta in list(retrieved.items())[:3]:
-            citations.append(
-                RagCitation(
-                    chunk_id=chunk_id,
-                    document_id=meta["document_id"],
-                    source_text=meta["content"][:400],
-                    relevance_score=meta["score"],
-                )
-            )
     return citations
 
 
@@ -112,6 +102,10 @@ async def answer_question(
     )
     if history and history[-1].role == MessageRole.user and history[-1].content == question:
         history = history[:-1]
+
+    # Release the read transaction before the slow embedding/LLM calls;
+    # expire_on_commit=False keeps the loaded history objects usable.
+    await db.commit()
 
     query_embedding = (await embed_texts([question]))[0]
     hits = await qdrant_store.search_similar(
