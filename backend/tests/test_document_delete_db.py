@@ -18,16 +18,26 @@ pytestmark = pytest.mark.skipif(not TEST_DATABASE_URL, reason="TEST_DATABASE_URL
 
 @pytest_asyncio.fixture
 async def session_factory():
+    """Requires a migrated database (`alembic upgrade head`); only data is truncated."""
     engine = create_async_engine(TEST_DATABASE_URL)
-    async with engine.begin() as conn:
-        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS citext"))
-        await conn.run_sync(Base.metadata.drop_all)
-        await conn.run_sync(Base.metadata.create_all)
+
+    async with engine.connect() as conn:
+        migrated = (await conn.execute(text("SELECT to_regclass('public.documents')"))).scalar()
+    if migrated is None:
+        await engine.dispose()
+        pytest.skip("TEST_DATABASE_URL is not migrated; run alembic upgrade head")
+
+    async def truncate_all() -> None:
+        async with engine.begin() as conn:
+            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS citext"))
+            tables = ", ".join(f'"{table.name}"' for table in Base.metadata.sorted_tables)
+            await conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY CASCADE"))
+
+    await truncate_all()
     try:
         yield async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
     finally:
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.drop_all)
+        await truncate_all()
         await engine.dispose()
 
 
@@ -61,7 +71,7 @@ async def test_delete_document_keeps_citation_with_null_references(
             file_hash=uuid.uuid4().hex,
             size_bytes=1,
             mime_type="application/pdf",
-            status=DocumentStatus.indexed,
+            status=DocumentStatus.ready,
             uploaded_by=user.id,
         )
         session.add(document)
