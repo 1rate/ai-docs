@@ -18,7 +18,6 @@ class Settings(BaseSettings):
     qdrant_collection: str = "document_chunks"
     qdrant_api_key: str = ""
 
-
     minio_endpoint: str = "localhost:9000"
     minio_access_key: str = "minioadmin"
     minio_secret_key: str = "minioadmin"
@@ -63,4 +62,3 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
-

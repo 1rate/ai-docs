@@ -25,9 +25,7 @@ from app.models.enums import MessageRole
 
 class Chat(Base):
     __tablename__ = "chats"
-    __table_args__ = (
-        Index("idx_chats_user", "user_id", "last_message_at"),
-    )
+    __table_args__ = (Index("idx_chats_user", "user_id", "last_message_at"),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
