@@ -23,17 +23,17 @@ class Citation(Base):
         index=True,
         nullable=False,
     )
-    chunk_id: Mapped[uuid.UUID] = mapped_column(
+    chunk_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("document_chunks.id"),
+        ForeignKey("document_chunks.id", ondelete="SET NULL"),
         index=True,
-        nullable=False,
+        nullable=True,
     )
-    document_id: Mapped[uuid.UUID] = mapped_column(
+    document_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("documents.id"),
+        ForeignKey("documents.id", ondelete="SET NULL"),
         index=True,
-        nullable=False,
+        nullable=True,
     )
     source_text: Mapped[str] = mapped_column(Text, nullable=False)
     relevance_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
