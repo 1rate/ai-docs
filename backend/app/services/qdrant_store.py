@@ -1,5 +1,6 @@
+import asyncio
 from functools import lru_cache
-from typing import Any, Optional
+from typing import Any
 from uuid import UUID
 
 from qdrant_client import AsyncQdrantClient, models
@@ -37,6 +38,23 @@ async def ensure_collection() -> None:
     )
 
 
+_ensure_lock = asyncio.Lock()
+_ensure_done = False
+
+
+async def _ensure_collection_once() -> None:
+    # A fresh deployment has never uploaded, so the collection only appears
+    # when something asks for it. Retried per process until it succeeds.
+    global _ensure_done
+    if _ensure_done:
+        return
+    async with _ensure_lock:
+        if _ensure_done:
+            return
+        await ensure_collection()
+        _ensure_done = True
+
+
 async def upsert_chunks(
     *,
     document_id: UUID,
@@ -45,6 +63,13 @@ async def upsert_chunks(
     embeddings: list[list[float]],
     chunk_indexes: list[int],
 ) -> None:
+    lengths = {len(chunk_ids), len(contents), len(embeddings), len(chunk_indexes)}
+    if len(lengths) != 1:
+        raise ValueError(
+            "chunk_ids, contents, embeddings and chunk_indexes must have "
+            f"equal lengths, got {len(chunk_ids)}, {len(contents)}, "
+            f"{len(embeddings)}, {len(chunk_indexes)}"
+        )
     await ensure_collection()
     points = [
         models.PointStruct(
@@ -90,28 +115,25 @@ async def delete_by_document_id(document_id: UUID) -> None:
     )
 
 
+async def delete_points(point_ids: list[UUID]) -> None:
+    if not point_ids:
+        return
+    await get_qdrant_client().delete(
+        collection_name=settings.qdrant_collection,
+        points_selector=models.PointIdsList(points=[str(point_id) for point_id in point_ids]),
+    )
+
+
 async def search_similar(
     query_embedding: list[float],
     *,
     limit: int = 5,
-    document_id: Optional[UUID] = None,
 ) -> list[models.ScoredPoint]:
-    await ensure_collection()
-    query_filter = None
-    if document_id is not None:
-        query_filter = models.Filter(
-            must=[
-                models.FieldCondition(
-                    key="document_id",
-                    match=models.MatchValue(value=str(document_id)),
-                )
-            ]
-        )
+    await _ensure_collection_once()
     result = await get_qdrant_client().query_points(
         collection_name=settings.qdrant_collection,
         query=query_embedding,
         limit=limit,
-        query_filter=query_filter,
         with_payload=True,
     )
     return list(result.points)

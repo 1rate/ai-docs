@@ -33,4 +33,8 @@ async def embed_texts(texts: list[str]) -> list[list[float]]:
             items = sorted(payload["data"], key=lambda item: item["index"])
             for item in items:
                 vectors.append(item["embedding"])
+    if len(vectors) != len(texts):
+        raise RuntimeError(
+            f"Embedding service returned {len(vectors)} vectors for {len(texts)} texts"
+        )
     return vectors

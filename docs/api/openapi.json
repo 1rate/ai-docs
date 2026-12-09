@@ -1301,17 +1301,6 @@
             ],
             "title": "Description"
           },
-          "page_count": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Page Count"
-          },
           "chunk_count": {
             "type": "integer",
             "title": "Chunk Count",
@@ -1321,11 +1310,6 @@
             "type": "string",
             "title": "Language",
             "default": "ru"
-          },
-          "metadata": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Metadata"
           },
           "uploaded_by": {
             "type": "string",

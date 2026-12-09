@@ -3,13 +3,12 @@ import hashlib
 import uuid
 from typing import Optional
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.chunk import DocumentChunk
 from app.models.document import Document
-from app.models.document_index_status import DocumentIndexStatus
 from app.services import minio_storage, qdrant_store
 from app.services.chunking import split_text
 from app.services.embeddings import embed_texts
@@ -35,78 +34,66 @@ async def index_document(db: AsyncSession, document: Document) -> int:
     if not chunks:
         raise ValueError("No chunks produced from document")
 
+    # Raises on a partial response, before anything is written or deleted.
     embeddings = await embed_texts(chunks)
 
-    await qdrant_store.delete_by_document_id(document.id)
-    await db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document.id))
+    existing_result = await db.execute(
+        select(DocumentChunk).where(DocumentChunk.document_id == document.id)
+    )
+    existing = {row.chunk_index: row for row in existing_result.scalars().all()}
+    old_point_ids = {row.qdrant_point_id for row in existing.values()}
 
-    chunk_ids: list[uuid.UUID] = []
-    chunk_indexes: list[int] = []
-    char_cursor = 0
-    for index, content in enumerate(chunks):
-        chunk_id = uuid.uuid4()
-        chunk_ids.append(chunk_id)
-        chunk_indexes.append(index)
-        char_start = char_cursor
-        char_end = char_start + len(content)
-        char_cursor = char_end
-        db.add(
-            DocumentChunk(
-                id=chunk_id,
-                document_id=document.id,
-                chunk_index=index,
-                content=content,
-                content_hash=_content_hash(content),
-                token_count=len(content.split()),
-                char_start=char_start,
-                char_end=char_end,
-                qdrant_point_id=chunk_id,
-                embedding_model=settings.embedding_model,
-            )
-        )
-    await db.flush()
+    chunk_hashes = [_content_hash(content) for content in chunks]
+    # A Qdrant point is the chunk row itself, so citations keep a valid
+    # DocumentChunk.id. Row ids stay stable across reindexing.
+    point_ids = [
+        existing[index].id if index in existing else uuid.uuid4() for index in range(len(chunks))
+    ]
+    new_point_ids = set(point_ids)
 
+    # New vectors first, so a failure below never leaves a document without vectors.
     await qdrant_store.upsert_chunks(
         document_id=document.id,
-        chunk_ids=chunk_ids,
+        chunk_ids=point_ids,
         contents=chunks,
         embeddings=embeddings,
-        chunk_indexes=chunk_indexes,
+        chunk_indexes=list(range(len(chunks))),
+    )
+
+    try:
+        for index, content in enumerate(chunks):
+            row = existing.get(index)
+            if row is None:
+                row = DocumentChunk(
+                    id=point_ids[index],
+                    document_id=document.id,
+                    chunk_index=index,
+                )
+                db.add(row)
+            row.content = content
+            row.content_hash = chunk_hashes[index]
+            row.token_count = len(content.split())
+            row.qdrant_point_id = point_ids[index]
+            row.embedding_model = settings.embedding_model
+        await db.execute(
+            delete(DocumentChunk).where(
+                DocumentChunk.document_id == document.id,
+                DocumentChunk.chunk_index >= len(chunks),
+            )
+        )
+        await db.flush()
+    except Exception:
+        # Only vectors created by this run can be orphaned here.
+        await qdrant_store.delete_points(
+            [point_id for point_id in point_ids if point_id not in old_point_ids]
+        )
+        raise
+
+    await qdrant_store.delete_points(
+        [point_id for point_id in old_point_ids if point_id not in new_point_ids]
     )
 
     document.chunk_count = len(chunks)
-
-    await db.execute(
-        update(DocumentIndexStatus)
-        .where(
-            DocumentIndexStatus.document_id == document.id,
-            DocumentIndexStatus.is_current.is_(True),
-        )
-        .values(is_current=False)
-    )
-
-    existing_status = await db.execute(
-        select(DocumentIndexStatus).where(
-            DocumentIndexStatus.document_id == document.id,
-            DocumentIndexStatus.qdrant_collection == settings.qdrant_collection,
-        )
-    )
-    status_row = existing_status.scalar_one_or_none()
-    if status_row is not None:
-        status_row.embedding_model = settings.embedding_model
-        status_row.chunk_count = len(chunks)
-        status_row.is_current = True
-    else:
-        db.add(
-            DocumentIndexStatus(
-                document_id=document.id,
-                embedding_model=settings.embedding_model,
-                qdrant_collection=settings.qdrant_collection,
-                chunk_count=len(chunks),
-                is_current=True,
-            )
-        )
-
     return len(chunks)
 
 

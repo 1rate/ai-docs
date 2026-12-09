@@ -1,6 +1,6 @@
 import uuid
 from datetime import date, datetime
-from typing import Any, Optional
+from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -8,7 +8,7 @@ from app.models.enums import DocumentStatus
 
 
 class DocumentRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+    model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
     filename: str
@@ -24,10 +24,8 @@ class DocumentRead(BaseModel):
     jurisdiction: Optional[str] = None
     official_url: Optional[str] = None
     description: Optional[str] = None
-    page_count: Optional[int] = None
     chunk_count: int = 0
     language: str = "ru"
-    metadata: dict[str, Any] = Field(default_factory=dict, validation_alias="metadata_")
     uploaded_by: uuid.UUID
     created_at: datetime
     updated_at: datetime

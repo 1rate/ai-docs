@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Any, Optional
+from typing import Optional
 
 from sqlalchemy import (
     DateTime,
@@ -10,9 +10,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
-    text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -40,25 +39,12 @@ class DocumentChunk(Base):
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     token_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
-    page_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    section_title: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    section_number: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
-    char_start: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    char_end: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-
     qdrant_point_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         unique=True,
         nullable=False,
     )
     embedding_model: Mapped[str] = mapped_column(String(100), nullable=False)
-    metadata_: Mapped[dict[str, Any]] = mapped_column(
-        "metadata",
-        JSONB,
-        default=dict,
-        server_default=text("'{}'::jsonb"),
-        nullable=False,
-    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
