@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -5,17 +6,19 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import (
-    get_access_jti,
-    get_current_user,
-    get_token_expiry_from_access,
-)
+from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.cookies import clear_auth_cookies, set_auth_cookies
 from app.core.rate_limit import rate_limit_by_ip
-from app.core.security import hash_password, verify_password
+from app.core.security import (
+    DUMMY_PASSWORD_HASH,
+    decode_access_token,
+    hash_password,
+    verify_password,
+)
 from app.db.session import get_db
 from app.models.enums import UserRole
 from app.models.user import User
@@ -27,6 +30,8 @@ from app.services.auth_session import (
     rotate_refresh_token,
 )
 from app.services.token_blacklist import blacklist_access_token
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -78,7 +83,14 @@ async def register(
         role=UserRole.user,
     )
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Email already registered",
+        ) from None
     await db.refresh(user)
     return user
 
@@ -92,7 +104,11 @@ async def login(
 ) -> TokenResponse:
     result = await db.execute(select(User).where(User.email == body.email.lower()))
     user = result.scalar_one_or_none()
-    if user is None or not verify_password(body.password, user.hashed_password):
+    password_valid = verify_password(
+        body.password,
+        user.hashed_password if user is not None else DUMMY_PASSWORD_HASH,
+    )
+    if user is None or not password_valid:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect email or password",
@@ -108,7 +124,6 @@ async def login(
     _set_session_cookies(response, issued)
     return TokenResponse(
         access_token=issued.access_token,
-        refresh_token=issued.refresh_token,
         access_expires_at=issued.access_expires_at,
         refresh_expires_at=issued.refresh_expires_at,
     )
@@ -153,7 +168,6 @@ async def refresh(
     _set_session_cookies(response, issued)
     return TokenResponse(
         access_token=issued.access_token,
-        refresh_token=issued.refresh_token,
         access_expires_at=issued.access_expires_at,
         refresh_expires_at=issued.refresh_expires_at,
     )
@@ -172,15 +186,29 @@ async def logout(
 
     if access_token:
         try:
-            jti = get_access_jti(access_token)
-            expires_at = get_token_expiry_from_access(access_token)
-            await blacklist_access_token(jti=jti, expires_at=expires_at)
-        except (jwt.PyJWTError, ValueError):
+            payload = decode_access_token(access_token)
+            jti = payload.get("jti")
+            exp = payload.get("exp")
+            if jti and exp is not None:
+                expires_at = (
+                    exp
+                    if isinstance(exp, datetime)
+                    else datetime.fromtimestamp(int(exp), tz=timezone.utc)
+                )
+                if expires_at.tzinfo is None:
+                    expires_at = expires_at.replace(tzinfo=timezone.utc)
+                await blacklist_access_token(jti=str(jti), expires_at=expires_at)
+        except (jwt.PyJWTError, ValueError, TypeError):
             pass
+        except Exception as exc:  # Redis must never block logout (#24)
+            logger.warning("Failed to blacklist access token: %s", exc)
 
     raw_refresh = request.cookies.get(settings.refresh_cookie_name)
     if raw_refresh:
-        await revoke_refresh_token(db, raw_refresh)
+        try:
+            await revoke_refresh_token(db, raw_refresh)
+        except Exception as exc:  # DB must never block logout (#24)
+            logger.warning("Failed to revoke refresh token: %s", exc)
 
     clear_auth_cookies(response)
     return MessageResponse(detail="Logged out")

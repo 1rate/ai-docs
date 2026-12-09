@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import getpass
 import sys
 from pathlib import Path
 
@@ -39,8 +40,18 @@ async def main(email: str, password: str, first_name: str, last_name: str) -> No
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--email", required=True)
-    parser.add_argument("--password", required=True)
+    parser.add_argument("--password")
     parser.add_argument("--first-name", default="Admin")
     parser.add_argument("--last-name", default="Admin")
     args = parser.parse_args()
-    asyncio.run(main(args.email, args.password, args.first_name, args.last_name))
+    if args.password is not None:
+        if len(args.password.encode("utf-8")) < 8:
+            parser.error("--password must be at least 8 UTF-8 bytes")
+        password = args.password
+    else:
+        while True:
+            password = getpass.getpass("Password: ")
+            if len(password.encode("utf-8")) >= 8:
+                break
+            print("Password must be at least 8 UTF-8 bytes.", file=sys.stderr)
+    asyncio.run(main(args.email, password, args.first_name, args.last_name))

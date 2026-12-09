@@ -9,6 +9,10 @@ import jwt
 
 from app.core.config import settings
 
+# Constant bcrypt hash verified when the account does not exist, so login timing
+# does not reveal whether an email is registered (#20).
+DUMMY_PASSWORD_HASH = "$2b$12$vYpph5zoU8VlJ9CFydZ7v.zxpCII2aYipeLIPCs.fappGFL1VK6Za"
+
 
 def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
