@@ -18,7 +18,6 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.execute("CREATE EXTENSION IF NOT EXISTS vector")
     op.execute(
         """
         CREATE TABLE document_chunks (
@@ -26,7 +25,6 @@ def upgrade() -> None:
             document_id UUID NOT NULL,
             chunk_index INTEGER NOT NULL,
             content TEXT NOT NULL,
-            embedding vector(1536) NOT NULL,
             created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
             PRIMARY KEY (id),
             FOREIGN KEY(document_id) REFERENCES documents (id) ON DELETE CASCADE

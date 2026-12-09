@@ -18,7 +18,7 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.drop_column("document_chunks", "embedding")
+    op.execute("ALTER TABLE document_chunks DROP COLUMN IF EXISTS embedding")
 
 
 def downgrade() -> None:
