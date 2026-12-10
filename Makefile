@@ -34,7 +34,7 @@ admin:
 	cd backend && .venv/bin/python scripts/create_admin.py --email "$(email)" --password "$(password)"
 
 openapi:
-	cd backend && .venv/bin/python scripts/export_openapi.py
+	cd backend && APP_ENV=dev .venv/bin/python scripts/export_openapi.py
 
 lint:
 	cd backend && .venv/bin/ruff check .
