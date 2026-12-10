@@ -2,6 +2,7 @@ import contextlib
 from functools import lru_cache
 from typing import BinaryIO, Optional
 
+import urllib3
 from minio import Minio
 from minio.error import S3Error
 
@@ -16,6 +17,25 @@ def get_minio_client() -> Minio:
         secret_key=settings.minio_secret_key,
         secure=settings.minio_secure,
     )
+
+
+@lru_cache
+def get_health_client() -> Minio:
+    # Separate client: bounded timeouts so a dead MinIO cannot pin an executor thread
+    # for minio's default 300s while transfers keep their long timeouts.
+    return Minio(
+        settings.minio_endpoint,
+        access_key=settings.minio_access_key,
+        secret_key=settings.minio_secret_key,
+        secure=settings.minio_secure,
+        http_client=urllib3.PoolManager(
+            timeout=urllib3.Timeout(connect=3, read=3),
+        ),
+    )
+
+
+def check_bucket_exists() -> bool:
+    return get_health_client().bucket_exists(settings.minio_bucket)
 
 
 def ensure_bucket() -> None:
