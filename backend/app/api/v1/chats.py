@@ -30,9 +30,7 @@ async def _get_owned_chat(
     chat_id: uuid.UUID,
     user_id: uuid.UUID,
 ) -> Chat:
-    result = await db.execute(
-        select(Chat).where(Chat.id == chat_id, Chat.user_id == user_id)
-    )
+    result = await db.execute(select(Chat).where(Chat.id == chat_id, Chat.user_id == user_id))
     chat = result.scalar_one_or_none()
     if chat is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Chat not found")

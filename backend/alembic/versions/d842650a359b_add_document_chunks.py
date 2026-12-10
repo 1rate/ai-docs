@@ -31,9 +31,7 @@ def upgrade() -> None:
         )
         """
     )
-    op.execute(
-        "CREATE INDEX ix_document_chunks_document_id ON document_chunks (document_id)"
-    )
+    op.execute("CREATE INDEX ix_document_chunks_document_id ON document_chunks (document_id)")
 
 
 def downgrade() -> None:

@@ -39,7 +39,9 @@ def upgrade() -> None:
         USING email::citext
         """
     )
-    op.add_column("users", sa.Column("email_verified_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column(
+        "users", sa.Column("email_verified_at", sa.DateTime(timezone=True), nullable=True)
+    )
     op.add_column("users", sa.Column("last_login_at", sa.DateTime(timezone=True), nullable=True))
     op.add_column(
         "users",
@@ -75,7 +77,9 @@ def upgrade() -> None:
         existing_nullable=False,
     )
     op.execute("ALTER TABLE documents RENAME COLUMN content_type TO mime_type")
-    op.execute("UPDATE documents SET mime_type = 'application/octet-stream' WHERE mime_type IS NULL")
+    op.execute(
+        "UPDATE documents SET mime_type = 'application/octet-stream' WHERE mime_type IS NULL"
+    )
     op.alter_column(
         "documents",
         "mime_type",
@@ -129,8 +133,12 @@ def upgrade() -> None:
     op.add_column("document_chunks", sa.Column("content_hash", sa.String(length=64), nullable=True))
     op.add_column("document_chunks", sa.Column("token_count", sa.Integer(), nullable=True))
     op.add_column("document_chunks", sa.Column("page_number", sa.Integer(), nullable=True))
-    op.add_column("document_chunks", sa.Column("section_title", sa.String(length=500), nullable=True))
-    op.add_column("document_chunks", sa.Column("section_number", sa.String(length=50), nullable=True))
+    op.add_column(
+        "document_chunks", sa.Column("section_title", sa.String(length=500), nullable=True)
+    )
+    op.add_column(
+        "document_chunks", sa.Column("section_number", sa.String(length=50), nullable=True)
+    )
     op.add_column("document_chunks", sa.Column("char_start", sa.Integer(), nullable=True))
     op.add_column("document_chunks", sa.Column("char_end", sa.Integer(), nullable=True))
     op.add_column("document_chunks", sa.Column("qdrant_point_id", sa.UUID(), nullable=True))

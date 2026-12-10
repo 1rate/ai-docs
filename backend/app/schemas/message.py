@@ -16,8 +16,8 @@ class CitationRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
-    chunk_id: uuid.UUID
-    document_id: uuid.UUID
+    chunk_id: Optional[uuid.UUID] = None
+    document_id: Optional[uuid.UUID] = None
     source_text: str
     relevance_score: Optional[float] = None
     position: int

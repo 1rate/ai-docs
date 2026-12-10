@@ -946,6 +946,7 @@
         "properties": {
           "file": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           }
@@ -1104,13 +1105,27 @@
             "title": "Id"
           },
           "chunk_id": {
-            "type": "string",
-            "format": "uuid",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Chunk Id"
           },
           "document_id": {
-            "type": "string",
-            "format": "uuid",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Document Id"
           },
           "source_text": {
@@ -1141,8 +1156,6 @@
         "type": "object",
         "required": [
           "id",
-          "chunk_id",
-          "document_id",
           "source_text",
           "position",
           "created_at"

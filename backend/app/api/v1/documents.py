@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import logging
 import uuid
 from datetime import date
 from io import BytesIO
@@ -24,6 +25,8 @@ from app.services import minio_storage, qdrant_store
 from app.services.queue import enqueue_document_indexing
 
 router = APIRouter(prefix="/documents", tags=["documents"])
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_CONTENT_TYPES = {
     "application/pdf",
@@ -191,8 +194,19 @@ async def delete_document(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
     storage_key = document.storage_key
-    await qdrant_store.delete_by_document_id(document_id)
+    try:
+        await qdrant_store.delete_by_document_id(document_id)
+    except Exception as exc:
+        logger.warning("Failed to delete vectors for document %s", document_id, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to delete document vectors, retry",
+        ) from exc
+
     await db.delete(document)
     await db.commit()
 
-    await asyncio.to_thread(minio_storage.delete_file, storage_key)
+    try:
+        await asyncio.to_thread(minio_storage.delete_file, storage_key)
+    except Exception:
+        logger.warning("Failed to delete file for document %s", document_id, exc_info=True)
