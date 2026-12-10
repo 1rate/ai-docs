@@ -84,6 +84,17 @@ async def rate_limit_document_upload(
     return admin
 
 
+async def rate_limit_chat_messages(
+    user: User = Depends(get_current_user),
+) -> User:
+    await enforce_rate_limit(
+        key=f"rate:chat:{user.id}",
+        limit=settings.rate_limit_chat_limit,
+        window_seconds=settings.rate_limit_chat_window_seconds,
+    )
+    return user
+
+
 def get_token_expiry_from_access(token: str) -> datetime:
     payload = decode_access_token(token)
     exp = payload.get("exp")

@@ -10,7 +10,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, rate_limit_chat_messages
+from app.core.config import settings
 from app.db.session import get_db
 from app.models.chat import Chat, Message
 from app.models.citation import Citation
@@ -128,18 +129,34 @@ async def delete_chat(
 @router.get("/{chat_id}/messages", response_model=MessageListResponse)
 async def list_messages(
     chat_id: uuid.UUID,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> MessageListResponse:
     await _get_owned_chat(db, chat_id=chat_id, user_id=user.id)
+    total_result = await db.execute(
+        select(func.count()).select_from(Message).where(Message.chat_id == chat_id)
+    )
+    total = int(total_result.scalar_one())
+
     result = await db.execute(
         select(Message)
         .where(Message.chat_id == chat_id)
         .options(selectinload(Message.citations))
-        .order_by(Message.created_at.asc())
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
     )
+    # Newest page in descending order over the wire, ascending in the payload.
     items = list(result.scalars().unique().all())
-    return MessageListResponse(items=items)
+    items.reverse()
+    return MessageListResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.post("/{chat_id}/messages")
@@ -147,7 +164,7 @@ async def create_message(
     chat_id: uuid.UUID,
     body: MessageCreate,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(rate_limit_chat_messages),
 ) -> StreamingResponse:
     chat = await _get_owned_chat(db, chat_id=chat_id, user_id=user.id)
     content = body.content.strip()
@@ -155,6 +172,11 @@ async def create_message(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Message content is empty",
+        )
+    if not settings.llm_api_key:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="LLM is not configured: set LLM_API_KEY",
         )
 
     now = datetime.now(timezone.utc)
@@ -169,6 +191,8 @@ async def create_message(
         chat.title = content[:80]
     await db.commit()
     await db.refresh(user_message)
+    # Kept local: after a rollback the ORM object may be expired.
+    user_message_id = user_message.id
 
     events: list[str] = []
     try:
@@ -178,7 +202,7 @@ async def create_message(
             chat_id=chat.id,
             role=MessageRole.assistant,
             content=rag.answer,
-            parent_message_id=user_message.id,
+            parent_message_id=user_message_id,
             variant_index=0,
             model_name=rag.telemetry.model_name,
             prompt_tokens=rag.telemetry.prompt_tokens,
@@ -207,6 +231,9 @@ async def create_message(
         chat.last_message_at = datetime.now(timezone.utc)
         await db.commit()
 
+        # shortcut: the answer is fully generated and saved before the first token
+        # event, so the client waits for the whole LLM call; switch to real
+        # streaming (generate -> send -> save) when answers outgrow proxy timeouts.
         chunk_size = 48
         for start in range(0, len(rag.answer), chunk_size):
             events.append(_sse("token", {"content": rag.answer[start : start + chunk_size]}))
@@ -229,7 +256,7 @@ async def create_message(
             _sse(
                 "done",
                 {
-                    "user_message_id": str(user_message.id),
+                    "user_message_id": str(user_message_id),
                     "message_id": str(assistant.id),
                     "telemetry": rag.telemetry.model_dump(mode="json"),
                 },
@@ -242,7 +269,7 @@ async def create_message(
                 "error",
                 {
                     "detail": str(exc),
-                    "user_message_id": str(user_message.id),
+                    "user_message_id": str(user_message_id),
                 },
             )
         )
@@ -253,7 +280,7 @@ async def create_message(
                 "error",
                 {
                     "detail": f"Unexpected error: {exc.__class__.__name__}",
-                    "user_message_id": str(user_message.id),
+                    "user_message_id": str(user_message_id),
                 },
             )
         )

@@ -45,6 +45,9 @@ class MessageRead(BaseModel):
 
 class MessageListResponse(BaseModel):
     items: list[MessageRead]
+    total: int
+    page: int
+    page_size: int
 
 
 class LegalCitation(BaseModel):
