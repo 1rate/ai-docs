@@ -1301,6 +1301,17 @@
             ],
             "title": "Description"
           },
+          "page_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Count"
+          },
           "chunk_count": {
             "type": "integer",
             "title": "Chunk Count",

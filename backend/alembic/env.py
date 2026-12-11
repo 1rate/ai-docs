@@ -8,6 +8,7 @@ from app.models import (  # noqa: F401
     Citation,
     Document,
     DocumentChunk,
+    DocumentIndexStatus,
     Message,
     RefreshToken,
     User,

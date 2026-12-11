@@ -4,7 +4,10 @@ from types import SimpleNamespace
 import pytest
 from app.core.config import settings
 from app.models.chunk import DocumentChunk
+from app.models.document_index_status import DocumentIndexStatus
 from app.services import embeddings, indexing, qdrant_store
+from app.services.chunking import TextChunk
+from app.services.text_extract import ExtractedPage
 from sqlalchemy import Delete
 
 
@@ -62,6 +65,7 @@ class FakeSession:
         self.events = events
         self.fail_flush = fail_flush
         self.added: list[DocumentChunk] = []
+        self.status_added: list = []
         self.deletes: list = []
 
     async def execute(self, statement):
@@ -69,12 +73,18 @@ class FakeSession:
             self.events.append("delete-rows")
             self.deletes.append(statement)
             return FakeResult([])
+        entity = statement.column_descriptions[0]["entity"]
+        if entity is DocumentIndexStatus:
+            return FakeResult([])
         self.events.append("select")
         return FakeResult(self.rows)
 
-    def add(self, row: DocumentChunk) -> None:
-        self.events.append("add")
-        self.added.append(row)
+    def add(self, row) -> None:
+        if isinstance(row, DocumentChunk):
+            self.events.append("add")
+            self.added.append(row)
+        else:
+            self.status_added.append(row)
 
     async def flush(self) -> None:
         self.events.append("flush")
@@ -89,8 +99,17 @@ def _prepare_indexing(monkeypatch, client, *, chunks: list[str], fail_embed: boo
         return [[0.1] for _ in texts]
 
     monkeypatch.setattr(indexing.minio_storage, "download_file", lambda _key: b"raw")
-    monkeypatch.setattr(indexing, "extract_text", lambda **_kwargs: "text")
-    monkeypatch.setattr(indexing, "split_text", lambda _text: chunks)
+    monkeypatch.setattr(
+        indexing, "extract_pages", lambda **_kwargs: [ExtractedPage(text="text", page_number=1)]
+    )
+    monkeypatch.setattr(
+        indexing,
+        "split_pages",
+        lambda _pages: [
+            TextChunk(content=chunk, page_number=1, char_start=0, char_end=len(chunk))
+            for chunk in chunks
+        ],
+    )
     monkeypatch.setattr(indexing, "embed_texts", embed)
     monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)
 
@@ -123,7 +142,12 @@ async def test_index_document_updates_rows_in_place_and_drops_stale_points(monke
     assert old_rows[1].content == "two"
     assert old_rows[0].qdrant_point_id == old_rows[0].id
     assert old_rows[0].embedding_model == settings.embedding_model
+    assert old_rows[0].page_number == 1
+    assert old_rows[0].char_end == len(old_rows[0].content)
     assert document.chunk_count == 2
+    (status_row,) = db.status_added
+    assert status_row.qdrant_collection == settings.qdrant_collection
+    assert status_row.is_current is True
     # Only the removed chunk's DB row and point go away.
     assert "chunk_index >=" in str(db.deletes[0])
     assert client.deleted == [str(old_rows[2].qdrant_point_id)]

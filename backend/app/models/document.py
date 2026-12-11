@@ -48,6 +48,7 @@ class Document(Base):
     official_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
+    page_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     language: Mapped[str] = mapped_column(String(10), default="ru", nullable=False)
 
@@ -76,3 +77,8 @@ class Document(Base):
         passive_deletes=True,
     )
     citations = relationship("Citation", back_populates="document", passive_deletes=True)
+    index_statuses = relationship(
+        "DocumentIndexStatus",
+        back_populates="document",
+        cascade="all, delete-orphan",
+    )

@@ -38,6 +38,13 @@ class DocumentChunk(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     token_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Location in the source file from paged chunking; char_* are offsets into
+    # the raw extracted text of that page (content is its whitespace-normalized slice).
+    page_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    section_title: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    section_number: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    char_start: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    char_end: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     qdrant_point_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

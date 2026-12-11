@@ -24,6 +24,7 @@ class DocumentRead(BaseModel):
     jurisdiction: Optional[str] = None
     official_url: Optional[str] = None
     description: Optional[str] = None
+    page_count: Optional[int] = None
     chunk_count: int = 0
     language: str = "ru"
     uploaded_by: uuid.UUID

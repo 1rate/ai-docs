@@ -1,6 +1,6 @@
 import asyncio
 from functools import lru_cache
-from typing import Any
+from typing import Any, Optional
 from uuid import UUID
 
 from qdrant_client import AsyncQdrantClient, models
@@ -62,8 +62,11 @@ async def upsert_chunks(
     contents: list[str],
     embeddings: list[list[float]],
     chunk_indexes: list[int],
+    locations: Optional[list[dict[str, Any]]] = None,
 ) -> None:
     lengths = {len(chunk_ids), len(contents), len(embeddings), len(chunk_indexes)}
+    if locations is not None:
+        lengths.add(len(locations))
     if len(lengths) != 1:
         raise ValueError(
             "chunk_ids, contents, embeddings and chunk_indexes must have "
@@ -71,24 +74,21 @@ async def upsert_chunks(
             f"{len(embeddings)}, {len(chunk_indexes)}"
         )
     await ensure_collection()
-    points = [
-        models.PointStruct(
-            id=str(chunk_id),
-            vector=embedding,
-            payload={
-                "document_id": str(document_id),
-                "chunk_id": str(chunk_id),
-                "chunk_index": chunk_index,
-                "content": content,
-            },
-        )
-        for chunk_id, content, embedding, chunk_index in zip(
-            chunk_ids,
-            contents,
-            embeddings,
-            chunk_indexes,
-        )
-    ]
+    points = []
+    for position, (chunk_id, content, embedding, chunk_index) in enumerate(
+        zip(chunk_ids, contents, embeddings, chunk_indexes)
+    ):
+        payload: dict[str, Any] = {
+            "document_id": str(document_id),
+            "chunk_id": str(chunk_id),
+            "chunk_index": chunk_index,
+            "content": content,
+        }
+        if locations is not None:
+            payload.update(
+                {key: value for key, value in locations[position].items() if value is not None}
+            )
+        points.append(models.PointStruct(id=str(chunk_id), vector=embedding, payload=payload))
     await get_qdrant_client().upsert(
         collection_name=settings.qdrant_collection,
         points=points,
@@ -128,12 +128,27 @@ async def search_similar(
     query_embedding: list[float],
     *,
     limit: int = 5,
+    document_id: Optional[UUID] = None,
 ) -> list[models.ScoredPoint]:
     await _ensure_collection_once()
+    # document_id is reserved for restricting search to one document while
+    # excluding its draft/retired editions; the only current caller
+    # (rag.answer_question) does not pass it yet.
+    query_filter = None
+    if document_id is not None:
+        query_filter = models.Filter(
+            must=[
+                models.FieldCondition(
+                    key="document_id",
+                    match=models.MatchValue(value=str(document_id)),
+                )
+            ]
+        )
     result = await get_qdrant_client().query_points(
         collection_name=settings.qdrant_collection,
         query=query_embedding,
         limit=limit,
+        query_filter=query_filter,
         with_payload=True,
     )
     return list(result.points)
