@@ -18,6 +18,11 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 
+# Writer-only заготовка for atomic index rebuilds: indexing maintains exactly
+# one is_current row per document so search can always tell which vector copy
+# is live, and stale copies (embedding model changed) can be found and rebuilt.
+# No reader yet. Deleting the table was considered and rejected — retrofitting
+# the pointer later would lose which index was current when.
 class DocumentIndexStatus(Base):
     __tablename__ = "document_index_status"
     __table_args__ = (
@@ -52,6 +57,7 @@ class DocumentIndexStatus(Base):
     indexed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
+        onupdate=func.now(),
         nullable=False,
     )
 

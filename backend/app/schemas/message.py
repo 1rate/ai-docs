@@ -72,6 +72,11 @@ class RagCitation(BaseModel):
     document_id: uuid.UUID
     source_text: str
     relevance_score: Optional[float] = None
+    page_number: Optional[int] = None
+    section_title: Optional[str] = None
+    section_number: Optional[str] = None
+    char_start: Optional[int] = None
+    char_end: Optional[int] = None
 
 
 class RagResult(BaseModel):

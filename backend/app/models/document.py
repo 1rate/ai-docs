@@ -1,6 +1,6 @@
 import uuid
 from datetime import date, datetime
-from typing import Any, Optional
+from typing import Optional
 
 from sqlalchemy import (
     BigInteger,
@@ -12,9 +12,8 @@ from sqlalchemy import (
     String,
     Text,
     func,
-    text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -52,13 +51,6 @@ class Document(Base):
     page_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     language: Mapped[str] = mapped_column(String(10), default="ru", nullable=False)
-    metadata_: Mapped[dict[str, Any]] = mapped_column(
-        "metadata",
-        JSONB,
-        default=dict,
-        server_default=text("'{}'::jsonb"),
-        nullable=False,
-    )
 
     uploaded_by: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -84,9 +76,9 @@ class Document(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    citations = relationship("Citation", back_populates="document", passive_deletes=True)
     index_statuses = relationship(
         "DocumentIndexStatus",
         back_populates="document",
         cascade="all, delete-orphan",
     )
-    citations = relationship("Citation", back_populates="document", passive_deletes=True)

@@ -1322,11 +1322,6 @@
             "title": "Language",
             "default": "ru"
           },
-          "metadata": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Metadata"
-          },
           "uploaded_by": {
             "type": "string",
             "format": "uuid",
