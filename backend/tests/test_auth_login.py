@@ -231,3 +231,24 @@ def test_refresh_endpoint_maps_value_error_to_401_and_clears_cookies_on_wire(mon
     assert any(f"{settings.refresh_cookie_name}=" in c and "Max-Age=0" in c for c in cookies), (
         cookies
     )
+
+
+def test_refresh_without_cookie_is_401_and_clears_cookies_on_wire() -> None:
+    async def fake_db():
+        yield FakeDb()
+
+    async def no_limit():
+        return None
+
+    app.dependency_overrides[get_db] = fake_db
+    app.dependency_overrides[auth._refresh_limit] = no_limit
+    try:
+        response = TestClient(app, raise_server_exceptions=False).post("/api/v1/auth/refresh")
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(auth._refresh_limit, None)
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Refresh token missing"
+    cookies = response.headers.get_list("set-cookie")
+    assert any(f"{settings.access_cookie_name}=" in c and "Max-Age=0" in c for c in cookies)
+    assert any(f"{settings.refresh_cookie_name}=" in c and "Max-Age=0" in c for c in cookies)

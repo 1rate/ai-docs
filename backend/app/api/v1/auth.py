@@ -153,10 +153,12 @@ async def refresh(
 ) -> "TokenResponse | JSONResponse":
     raw_refresh: Optional[str] = request.cookies.get(settings.refresh_cookie_name)
     if not raw_refresh:
-        raise HTTPException(
+        error_response = JSONResponse(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Refresh token missing",
+            content={"detail": "Refresh token missing"},
         )
+        clear_auth_cookies(error_response)
+        return error_response
     try:
         issued, _user = await rotate_refresh_token(db, raw_refresh_token=raw_refresh)
     except ValueError as exc:
