@@ -103,6 +103,8 @@ def _clause_matches(row, clause) -> bool:
         return True
     right = clause.right
     value = getattr(right, "value", right)
+    if not hasattr(right, "value"):
+        value = str(right).lower() not in ("false", "0")
     actual = getattr(row, column, None)
     op = getattr(clause.operator, "__name__", str(clause.operator))
     if op in ("eq", "=="):
@@ -180,16 +182,13 @@ class StatementSession:
             # Stable multi-pass sort, last key first; NULLS LAST handled by
             # partitioning Nones to the end regardless of direction.
             for element in reversed(elements):
-                column = getattr(element.element, "key", None) or getattr(
-                    element.element, "name", None
-                )
+                expr = element.element
+                while hasattr(expr, "element"):
+                    expr = expr.element
+                column = getattr(expr, "key", None) or getattr(expr, "name", None)
                 if column is None:
                     continue
-                descending = (
-                    "DESC" in str(element.modifiers.get("order_by"))
-                    if hasattr(element, "modifiers")
-                    else "desc" in str(element).lower()
-                )
+                descending = "desc" in str(element).lower()
                 nones = [r for r in rows if getattr(r, column, None) is None]
                 vals = [r for r in rows if getattr(r, column, None) is not None]
                 vals.sort(key=lambda r: getattr(r, column), reverse=descending)
