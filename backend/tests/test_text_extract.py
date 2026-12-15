@@ -1,8 +1,11 @@
 from io import BytesIO
+from zipfile import BadZipFile
 
 import pytest
-from app.services.text_extract import extract_text
+from app.services.text_extract import extract_pages, extract_text
 from docx import Document as DocxDocument
+from docx.opc.exceptions import PackageNotFoundError
+from pypdf.errors import PdfReadError
 
 DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -34,7 +37,8 @@ def test_extract_text_includes_docx_table_cells() -> None:
 
 
 def _minimal_pdf(text: str) -> bytes:
-    stream = f"BT /F1 24 Tf 100 700 Td ({text}) Tj ET".encode()
+    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = f"BT /F1 24 Tf 100 700 Td ({escaped}) Tj ET".encode("latin-1")
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -75,13 +79,32 @@ def test_extract_text_from_pdf() -> None:
 
 
 def test_extract_text_broken_pdf_raises() -> None:
-    with pytest.raises(Exception):  # noqa: B017 - any parse failure is an extraction error
+    # Parser-specific error (review finding): a dispatch regression raising
+    # ValueError("Unsupported...") must fail this test, not pass it.
+    with pytest.raises(PdfReadError):
         extract_text(raw=b"this is not a pdf", content_type="application/pdf", filename="doc.pdf")
 
 
 def test_extract_text_broken_docx_raises() -> None:
-    with pytest.raises(Exception):  # noqa: B017 - corrupt pdf: parser-specific error
+    with pytest.raises((PackageNotFoundError, BadZipFile)):
         extract_text(raw=b"this is not a docx", content_type=DOCX_CONTENT_TYPE, filename="doc.docx")
+
+
+def test_extract_text_empty_txt_and_invalid_utf8() -> None:
+    assert extract_text(raw=b"", content_type="text/plain", filename="a.txt") == ""
+    # errors="ignore" is the production contract: bad bytes are dropped.
+    assert extract_text(raw=b"a\xffb", content_type="text/plain", filename="a.txt") == "ab"
+    assert "hello" in extract_text(
+        raw=b"\xef\xbb\xbfhello", content_type="text/plain", filename="a.txt"
+    )
+
+
+def test_extract_by_filename_extension_with_generic_content_type() -> None:
+    assert extract_pages(raw=b"plain", content_type="application/octet-stream", filename="a.txt")
+    pages = extract_pages(
+        raw=_minimal_pdf("Ext PDF"), content_type="application/octet-stream", filename="a.PDF"
+    )
+    assert pages[0].page_number == 1 and "Ext PDF" in pages[0].text
 
 
 def test_extract_text_unsupported_type_raises_value_error() -> None:

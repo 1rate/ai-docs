@@ -104,7 +104,12 @@ async def run_worker() -> None:
                 await requeue_stale_documents()
             continue
         empty_polls = 0
-        await process_document(document_id)
+        try:
+            await process_document(document_id)
+        except Exception:
+            # A failure outside process_document's own handler (e.g. its
+            # initial commit) must not kill the worker loop.
+            logger.exception("Failed to process document %s", document_id)
 
 
 def main() -> None:

@@ -65,12 +65,43 @@ def test_split_text_covers_every_token_without_holes_or_reordering() -> None:
 
 
 def test_split_text_overlap_is_real_and_smaller_than_size() -> None:
-    text = " ".join(f"t{i}" for i in range(60))
-    chunks = split_text(text, chunk_size=40, chunk_overlap=15)
+    text = " ".join(f"t{i:02d}" for i in range(60))
+    chunks = split_pages([ExtractedPage(text=text)], chunk_size=41, chunk_overlap=15)
     assert len(chunks) >= 2
-    # overlap tokens actually repeat across the boundary
-    assert set(chunks[0].split()) & set(chunks[1].split())
-    assert 0 < 15 < 40
+    # Exact overlap: chunk2 starts exactly 15 chars before chunk1 ends, and
+    # its content is that char slice of the source (no boundary at a space,
+    # so stripping cannot shift the offsets).
+    assert chunks[0].char_end - chunks[1].char_start == 15
+    assert chunks[1].content == text[chunks[1].char_start : chunks[1].char_end]
+
+
+def test_split_pages_misaligned_boundaries_cover_every_char() -> None:
+    # Review finding: boundaries NOT multiples of the token stride cut
+    # mid-token; char offsets must still tile the page with no gaps.
+    tokens = [f"w{i:03d}" for i in range(120)]
+    text = " ".join(tokens)
+    chunks = split_pages([ExtractedPage(text=text)], chunk_size=47, chunk_overlap=10)
+    assert len(chunks) >= 3
+    assert chunks[0].char_start == 0
+    assert chunks[-1].char_end == len(text)
+    for prev, cur in zip(chunks, chunks[1:]):
+        assert cur.char_start <= prev.char_end, "gap between chunks"
+        assert cur.char_start < prev.char_end, "expected real overlap"
+    for chunk in chunks:
+        assert chunk.content == text[chunk.char_start : chunk.char_end]
+
+
+def test_split_pages_empty_page_and_heading_carries_to_next_page() -> None:
+    pages = [
+        ExtractedPage(text="Статья 5. Ответственность\nпервый текст", page_number=1),
+        ExtractedPage(text="   \n  ", page_number=2),
+        ExtractedPage(text="продолжение на следующей странице", page_number=3),
+    ]
+    chunks = split_pages(pages, chunk_size=200, chunk_overlap=0)
+    assert {c.page_number for c in chunks} == {1, 3}
+    page3 = [c for c in chunks if c.page_number == 3]
+    assert page3 and all(c.section_number == "5" for c in page3)
+    assert all("Ответственность" in (c.section_title or "") for c in page3)
 
 
 @pytest.mark.parametrize(
