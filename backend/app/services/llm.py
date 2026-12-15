@@ -34,7 +34,7 @@ async def complete_legal_answer(
         ],
     }
 
-    async with httpx.AsyncClient(timeout=90.0) as client:
+    async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
         response = await client.post(url, headers=headers, json=request_body)
 
     if response.status_code >= 400:

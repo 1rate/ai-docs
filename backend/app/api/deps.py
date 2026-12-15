@@ -81,3 +81,14 @@ async def rate_limit_document_upload(
         window_seconds=settings.rate_limit_documents_upload_window_seconds,
     )
     return admin
+
+
+async def rate_limit_chat_messages(
+    user: User = Depends(get_current_user),
+) -> User:
+    await enforce_rate_limit(
+        key=f"rate:chat:{user.id}",
+        limit=settings.rate_limit_chat_limit,
+        window_seconds=settings.rate_limit_chat_window_seconds,
+    )
+    return user
