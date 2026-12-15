@@ -409,3 +409,60 @@ async def test_index_document_restore_failure_does_not_mask_db_error(monkeypatch
 
     (new_row,) = db.added
     assert client.deleted == [str(new_row.id)]
+
+
+@pytest.mark.asyncio
+async def test_index_document_rollback_delete_failure_still_restores_and_raises_db_error(
+    monkeypatch,
+) -> None:
+    # Review finding: delete_points failing during rollback must not skip
+    # restore_points nor mask the original DB error.
+    document = _document(chunk_count=2)
+    old_rows = [_chunk_row(document.id, index, f"old {index}") for index in range(2)]
+    events: list[str] = []
+    db = FakeSession(old_rows, events, fail_flush=True)
+    client = FakeQdrantClient(events)
+    _seed_stored(client, old_rows)
+    _prepare_indexing(monkeypatch, client, chunks=["one", "two", "three"])
+
+    async def failing_delete(_point_ids) -> None:
+        raise ConnectionError("qdrant delete down")
+
+    monkeypatch.setattr(qdrant_store, "delete_points", failing_delete)
+
+    with pytest.raises(RuntimeError, match="db down"):
+        await indexing.index_document(db, document)
+
+    assert client.stored[str(old_rows[0].id)].payload["content"] == "old 0"
+    assert client.stored[str(old_rows[1].id)].payload["content"] == "old 1"
+
+
+@pytest.mark.asyncio
+async def test_index_document_rollback_deletes_overwritten_point_that_was_missing(
+    monkeypatch,
+) -> None:
+    # Review finding: PG row exists but its Qdrant point was already missing;
+    # rollback must delete the point this run created at that id.
+    document = _document(chunk_count=2)
+    old_rows = [_chunk_row(document.id, index, f"old {index}") for index in range(2)]
+    events: list[str] = []
+    db = FakeSession(old_rows, events, fail_flush=True)
+    client = FakeQdrantClient(events)
+    _seed_stored(client, old_rows[:1])  # old_rows[1] point missing in Qdrant
+    _prepare_indexing(monkeypatch, client, chunks=["one", "two"])
+
+    with pytest.raises(RuntimeError, match="db down"):
+        await indexing.index_document(db, document)
+
+    assert client.stored[str(old_rows[0].id)].payload["content"] == "old 0"
+    assert str(old_rows[1].id) not in client.stored
+    assert client.deleted == [str(old_rows[1].id)]
+
+
+@pytest.mark.asyncio
+async def test_snapshot_points_ensures_collection_first(monkeypatch) -> None:
+    client = FakeQdrantClient([])
+    monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)
+    result = await qdrant_store.snapshot_points([uuid.uuid4()])
+    assert result == []
+    assert client.collection_exists_calls >= 1

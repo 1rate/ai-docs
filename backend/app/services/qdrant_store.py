@@ -163,6 +163,7 @@ async def snapshot_points(point_ids: list[UUID]) -> list[models.Record]:
     points it overwrote in place before the DB write landed (I7)."""
     if not point_ids:
         return []
+    await ensure_collection()
     return await get_qdrant_client().retrieve(
         collection_name=settings.qdrant_collection,
         ids=[str(point_id) for point_id in point_ids],

@@ -68,9 +68,12 @@ async def index_document(db: AsyncSession, document: Document) -> int:
 
     # Snapshot points this run is about to overwrite in place, so a DB failure
     # below can put the old vectors back instead of leaving PG<->Qdrant split (I7).
-    overwritten_snapshot = await qdrant_store.snapshot_points(
-        [point_id for point_id in point_ids if point_id in old_point_ids]
-    )
+    overwritten_ids = [point_id for point_id in point_ids if point_id in old_point_ids]
+    overwritten_snapshot = await qdrant_store.snapshot_points(overwritten_ids)
+    # PG rows whose Qdrant point is already missing (pre-existing divergence):
+    # this run creates the point, so rollback must delete it, not restore it.
+    snapshot_ids = {uuid.UUID(str(point.id)) for point in overwritten_snapshot}
+    missing_overwritten_ids = {pid for pid in overwritten_ids if pid not in snapshot_ids}
 
     # New vectors first, so a failure below never leaves a document without vectors.
     await qdrant_store.upsert_chunks(
@@ -114,9 +117,18 @@ async def index_document(db: AsyncSession, document: Document) -> int:
     except Exception:
         # Roll Qdrant back to the pre-run state: drop vectors created by this
         # run and restore the ones overwritten in place.
-        await qdrant_store.delete_points(
-            [point_id for point_id in point_ids if point_id not in old_point_ids]
-        )
+        # Each rollback step guarded independently: a failing delete must not
+        # skip restore or mask the original DB error.
+        try:
+            await qdrant_store.delete_points(
+                [
+                    point_id
+                    for point_id in point_ids
+                    if point_id not in old_point_ids or point_id in missing_overwritten_ids
+                ]
+            )
+        except Exception:
+            logger.exception("Failed to delete new vectors for %s", document.id)
         try:
             await qdrant_store.restore_points(overwritten_snapshot)
         except Exception:
