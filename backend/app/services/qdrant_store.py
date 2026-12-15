@@ -156,3 +156,26 @@ async def search_similar(
 
 async def ping() -> None:
     await get_qdrant_client().get_collections()
+
+
+async def snapshot_points(point_ids: list[UUID]) -> list[models.Record]:
+    """Current vectors+payloads for point ids; lets a failed reindex restore
+    points it overwrote in place before the DB write landed (I7)."""
+    if not point_ids:
+        return []
+    await ensure_collection()
+    return await get_qdrant_client().retrieve(
+        collection_name=settings.qdrant_collection,
+        ids=[str(point_id) for point_id in point_ids],
+        with_payload=True,
+        with_vector=True,
+    )
+
+
+async def restore_points(points: list) -> None:
+    if not points:
+        return
+    await get_qdrant_client().upsert(
+        collection_name=settings.qdrant_collection,
+        points=points,
+    )

@@ -1,7 +1,11 @@
 from io import BytesIO
+from zipfile import BadZipFile
 
-from app.services.text_extract import extract_text
+import pytest
+from app.services.text_extract import extract_pages, extract_text
 from docx import Document as DocxDocument
+from docx.opc.exceptions import PackageNotFoundError
+from pypdf.errors import PdfReadError
 
 DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
@@ -30,3 +34,79 @@ def test_extract_text_includes_docx_table_cells() -> None:
     assert text.index("Первый абзац") < text.index("Сторона") < text.index("Итого")
     # a merged cell repeats its text in row.cells but must appear once per row
     assert text.count("Примечание") == 1
+
+
+def _minimal_pdf(text: str) -> bytes:
+    escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = f"BT /F1 24 Tf 100 700 Td ({escaped}) Tj ET".encode("latin-1")
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+        b"/Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref_pos = len(out)
+    out += f"xref\n0 {len(objects) + 1}\n".encode()
+    out += b"0000000000 65535 f \n"
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += (
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF"
+    ).encode()
+    return bytes(out)
+
+
+def test_extract_text_from_txt() -> None:
+    text = extract_text(
+        raw="Первая строка\nВторая строка".encode(), content_type="text/plain", filename="note.txt"
+    )
+    assert "Первая строка" in text
+    assert "Вторая строка" in text
+
+
+def test_extract_text_from_pdf() -> None:
+    text = extract_text(
+        raw=_minimal_pdf("Hello PDF"), content_type="application/pdf", filename="doc.pdf"
+    )
+    assert "Hello PDF" in text
+
+
+def test_extract_text_broken_pdf_raises() -> None:
+    # Parser-specific error (review finding): a dispatch regression raising
+    # ValueError("Unsupported...") must fail this test, not pass it.
+    with pytest.raises(PdfReadError):
+        extract_text(raw=b"this is not a pdf", content_type="application/pdf", filename="doc.pdf")
+
+
+def test_extract_text_broken_docx_raises() -> None:
+    with pytest.raises((PackageNotFoundError, BadZipFile)):
+        extract_text(raw=b"this is not a docx", content_type=DOCX_CONTENT_TYPE, filename="doc.docx")
+
+
+def test_extract_text_empty_txt_and_invalid_utf8() -> None:
+    assert extract_text(raw=b"", content_type="text/plain", filename="a.txt") == ""
+    # errors="ignore" is the production contract: bad bytes are dropped.
+    assert extract_text(raw=b"a\xffb", content_type="text/plain", filename="a.txt") == "ab"
+    assert "hello" in extract_text(
+        raw=b"\xef\xbb\xbfhello", content_type="text/plain", filename="a.txt"
+    )
+
+
+def test_extract_by_filename_extension_with_generic_content_type() -> None:
+    assert extract_pages(raw=b"plain", content_type="application/octet-stream", filename="a.txt")
+    pages = extract_pages(
+        raw=_minimal_pdf("Ext PDF"), content_type="application/octet-stream", filename="a.PDF"
+    )
+    assert pages[0].page_number == 1 and "Ext PDF" in pages[0].text
+
+
+def test_extract_text_unsupported_type_raises_value_error() -> None:
+    with pytest.raises(ValueError, match="Unsupported file"):
+        extract_text(raw=b"{}", content_type="application/json", filename="data.bin")

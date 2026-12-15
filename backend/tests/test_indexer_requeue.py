@@ -2,49 +2,35 @@ import asyncio
 import uuid
 
 import pytest
+from app.models.document import Document
+from app.models.enums import DocumentStatus
 from app.workers import indexer
 
-
-class FakeScalars:
-    def __init__(self, items) -> None:
-        self._items = items
-
-    def all(self):
-        return list(self._items)
+from tests.conftest import StatementSession
 
 
-class FakeResult:
-    def __init__(self, items) -> None:
-        self._items = items
-
-    def scalars(self):
-        return FakeScalars(self._items)
-
-
-class FakeSession:
-    def __init__(self, document_ids) -> None:
-        self.document_ids = document_ids
-        self.statements = []
-        self.commits = 0
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_exc):
-        return False
-
-    async def execute(self, statement):
-        self.statements.append(statement)
-        return FakeResult(self.document_ids)
-
-    async def commit(self):
-        self.commits += 1
+def _document(status: DocumentStatus) -> Document:
+    return Document(
+        id=uuid.uuid4(),
+        filename="doc.pdf",
+        storage_key="k/doc.pdf",
+        file_hash=uuid.uuid4().hex,
+        size_bytes=1,
+        mime_type="application/pdf",
+        status=status,
+        uploaded_by=uuid.uuid4(),
+    )
 
 
 @pytest.mark.asyncio
-async def test_requeue_stale_documents_resets_status_and_enqueues(monkeypatch) -> None:
-    document_ids = [uuid.uuid4(), uuid.uuid4()]
-    session = FakeSession(document_ids)
+async def test_requeue_stale_documents_resets_only_stale_and_enqueues(monkeypatch) -> None:
+    # I11 on a statement-executing fake: the status filter in the SELECT is
+    # actually run, so ready/failed documents must not be requeued.
+    pending = _document(DocumentStatus.pending)
+    processing = _document(DocumentStatus.processing)
+    ready = _document(DocumentStatus.ready)
+    failed = _document(DocumentStatus.failed)
+    db = StatementSession({Document: [pending, processing, ready, failed]})
     enqueued: list[str] = []
 
     async def flaky_enqueue(document_id):
@@ -52,17 +38,19 @@ async def test_requeue_stale_documents_resets_status_and_enqueues(monkeypatch) -
         if len(enqueued) == 1:
             raise ConnectionError("redis down")
 
-    monkeypatch.setattr(indexer, "AsyncSessionLocal", lambda: session)
+    monkeypatch.setattr(indexer, "AsyncSessionLocal", lambda: db)
     monkeypatch.setattr(indexer, "enqueue_document_indexing", flaky_enqueue)
 
     count = await indexer.requeue_stale_documents()
 
     assert count == 2
-    assert session.commits == 1
-    assert len(session.statements) == 2
-    assert "status=" in str(session.statements[1])
-    # one failed enqueue must not stop the remaining documents
-    assert enqueued == [str(document_ids[0]), str(document_ids[1])]
+    assert pending.status == DocumentStatus.pending
+    assert processing.status == DocumentStatus.pending
+    assert ready.status == DocumentStatus.ready
+    assert failed.status == DocumentStatus.failed
+    # one failed enqueue must not stop the remaining documents (I12)
+    assert enqueued == [str(pending.id), str(processing.id)]
+    assert db.commits == 1
 
 
 @pytest.mark.asyncio

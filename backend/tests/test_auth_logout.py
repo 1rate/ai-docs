@@ -55,3 +55,42 @@ async def test_logout_revokes_refresh_token_when_available(monkeypatch) -> None:
     await auth.logout(_request(token), Response(), db=BrokenDb())
 
     revoke.assert_awaited_once()
+
+
+async def test_logout_blacklists_with_jti_and_expiry(monkeypatch) -> None:
+    token, jti, exp = create_access_token(subject="user-id", role="user")
+    seen: dict = {}
+
+    async def capture_blacklist(*, jti: str, expires_at) -> None:
+        seen["jti"] = jti
+        seen["expires_at"] = expires_at
+
+    monkeypatch.setattr(auth, "blacklist_access_token", capture_blacklist)
+    monkeypatch.setattr(auth, "revoke_refresh_token", AsyncMock())
+
+    await auth.logout(_request(token), Response(), db=BrokenDb())
+
+    assert seen["jti"] == jti
+    assert int(seen["expires_at"].timestamp()) == int(exp.timestamp())
+
+
+async def test_logout_with_garbage_access_token_still_clears_cookies(monkeypatch) -> None:
+    blacklist = AsyncMock()
+    monkeypatch.setattr(auth, "blacklist_access_token", blacklist)
+    monkeypatch.setattr(auth, "revoke_refresh_token", AsyncMock())
+
+    garbage_request = Request(
+        {
+            "type": "http",
+            "headers": [(b"cookie", b"access_token=garbage; refresh_token=raw-refresh")],
+            "client": ("10.0.0.5", 1234),
+        }
+    )
+    response = Response()
+    result = await auth.logout(garbage_request, response, db=BrokenDb())
+
+    assert result.detail == "Logged out"
+    blacklist.assert_not_awaited()
+    cookies = response.headers.getlist("set-cookie")
+    assert any("access_token=" in c and "Max-Age=0" in c for c in cookies), cookies
+    assert any("refresh_token=" in c and "Max-Age=0" in c for c in cookies), cookies
