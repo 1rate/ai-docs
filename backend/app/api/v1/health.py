@@ -19,6 +19,7 @@ async def health() -> HealthResponse:
     checks = {}
 
     try:
+
         async def _pg_check() -> None:
             async with AsyncSessionLocal() as session:
                 await session.execute(text("SELECT 1"))
