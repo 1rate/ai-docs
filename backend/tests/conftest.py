@@ -157,7 +157,27 @@ class StatementSession:
     async def execute(self, statement):
         from sqlalchemy import Delete, Update
 
-        entity = statement.column_descriptions[0]["entity"]
+        descriptions = getattr(statement, "column_descriptions", None)
+        if descriptions:
+            entity = descriptions[0]["entity"]
+        else:
+            # Update/Delete: recover the mapped class from the target table
+            table = statement.table
+            entity = next(
+                (
+                    cls
+                    for cls in list(self.rows)
+                    if getattr(cls, "__tablename__", None) == table.name
+                ),
+                None,
+            )
+            if entity is None:
+                from app.db.base import Base
+
+                entity = next(
+                    (m.class_ for m in Base.registry.mappers if m.local_table.name == table.name),
+                    None,
+                )
         if isinstance(statement, Delete):
             rows = self._entity_rows(entity)
             kept = [r for r in rows if not _matches(r, statement)]
@@ -170,7 +190,8 @@ class StatementSession:
             for row in self._entity_rows(entity):
                 if _matches(row, statement):
                     for column, bound in values.items():
-                        setattr(row, column, getattr(bound, "value", bound))
+                        key = getattr(column, "key", column)
+                        setattr(row, key, getattr(bound, "value", bound))
             return FakeResult()
         if entity:
             rows = [r for r in self._entity_rows(entity) if _matches(r, statement)]
@@ -198,6 +219,11 @@ class StatementSession:
         offset = _bind_value(getattr(statement, "_offset_clause", None), 0)
         limit = _bind_value(getattr(statement, "_limit_clause", None), None)
         rows = rows[offset:] if limit is None else rows[offset : offset + limit]
+        expr = statement.column_descriptions[0]["expr"]
+        if expr is not entity:  # single-column select, e.g. select(Document.id)
+            column = getattr(expr, "key", None) or getattr(expr, "name", None)
+            if column is not None:
+                return FakeResult(rows=[getattr(r, column) for r in rows])
         return FakeResult(rows=rows)
 
     def add(self, instance) -> None:
