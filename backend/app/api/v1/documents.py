@@ -8,6 +8,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_admin, rate_limit_document_upload
@@ -53,7 +54,7 @@ async def upload_document(
             detail=f"Unsupported content type: {mime_type}",
         )
 
-    raw = await file.read()
+    raw = await file.read(MAX_UPLOAD_BYTES + 1)
     if not raw:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -102,10 +103,25 @@ async def upload_document(
         uploaded_by=admin.id,
     )
     db.add(document)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        try:
+            await asyncio.to_thread(minio_storage.delete_file, storage_key)
+        except Exception:
+            logger.warning("Failed to delete orphaned upload %s", storage_key, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Document with the same content already exists",
+        ) from None
     await db.refresh(document)
 
-    await enqueue_document_indexing(str(document.id))
+    try:
+        await enqueue_document_indexing(str(document.id))
+    except Exception:
+        # The document stays pending; the worker requeues it on its next start.
+        logger.warning("Failed to enqueue document %s for indexing", document.id, exc_info=True)
 
     return DocumentUploadResponse(id=document.id, status=document.status)
 
