@@ -114,7 +114,16 @@ async def test_answer_question_skips_broken_hits_and_empty_context_marker(
         ]
 
     monkeypatch.setattr(rag.qdrant_store, "search_similar", fake_search)
-    _patch_llm(monkeypatch, captured, LegalAnswer(answer="не знаю", citations=[]))
+    # LLM hallucinates a citation to a chunk that was never retrieved: the
+    # production filter must drop it (review finding).
+    _patch_llm(
+        monkeypatch,
+        captured,
+        LegalAnswer(
+            answer="не знаю",
+            citations=[LegalCitation(chunk_id=uuid.uuid4(), source_text="hallucinated")],
+        ),
+    )
 
     result = await rag.answer_question(db, chat_id=chat_id, question="q")
 
@@ -156,7 +165,11 @@ async def test_answer_question_citation_fallbacks_come_from_retrieved(
         captured,
         LegalAnswer(
             answer="ответ",
-            citations=[LegalCitation(chunk_id=chunk_id, source_text="  ", relevance_score=None)],
+            citations=[
+                LegalCitation(chunk_id=chunk_id, source_text="  ", relevance_score=None),
+                # duplicate citation to the same chunk must be deduped
+                LegalCitation(chunk_id=chunk_id, source_text="dup", relevance_score=0.1),
+            ],
         ),
     )
 
@@ -169,7 +182,9 @@ async def test_answer_question_citation_fallbacks_come_from_retrieved(
     assert citation.relevance_score == 0.42
     assert citation.page_number == 7
     assert citation.section_number == "1"
+    assert citation.section_title == "Статья 1"
     assert citation.char_start == 10
+    assert citation.char_end == 20
     # telemetry/raw pass through from the LLM call
     assert result.telemetry.prompt_tokens == 5
     assert result.raw_response == {"resp": 2}

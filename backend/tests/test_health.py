@@ -36,6 +36,7 @@ class FakeRedis:
 def deps_ok(monkeypatch):
     state = {"pg": "ok", "redis": "ok", "qdrant": "ok", "minio": True}
 
+    monkeypatch.setattr(health, "CHECK_TIMEOUT_SECONDS", 0.1)
     monkeypatch.setattr(health, "AsyncSessionLocal", lambda: FakeSession(mode=state["pg"]))
     monkeypatch.setattr(health, "get_redis", lambda: FakeRedis(mode=state["redis"]))
 
@@ -46,10 +47,15 @@ def deps_ok(monkeypatch):
             raise ConnectionError("qdrant down")
 
     monkeypatch.setattr(health.qdrant_store, "ping", qdrant_ping)
+
     def bucket_exists():
-        if state["minio"] == "fail":
+        if state["minio"] == "hang":
+            import time as _time
+
+            _time.sleep(2)  # > CHECK_TIMEOUT+1 (1.1s); thread ends shortly after
+        elif state["minio"] == "fail":
             raise ConnectionError("minio down")
-        return state["minio"]
+        return state["minio"] if isinstance(state["minio"], bool) else True
 
     monkeypatch.setattr(health.minio_storage, "check_bucket_exists", bucket_exists)
     return state
@@ -98,18 +104,16 @@ async def test_health_missing_bucket_is_degraded(deps_ok) -> None:
 
 
 @pytest.mark.asyncio
-async def test_health_hanging_postgres_times_out(deps_ok) -> None:
-    # H3: before the fix the PG check had no timeout and health hung forever.
-    deps_ok["pg"] = "hang"
+@pytest.mark.parametrize(
+    "key,check_name",
+    [("pg", "postgres"), ("redis", "redis"), ("qdrant", "qdrant"), ("minio", "minio")],
+)
+async def test_health_hanging_dependency_times_out(deps_ok, key, check_name) -> None:
+    # H3: every check is timeout-bounded; pin the exact TimeoutError surface.
+    deps_ok[key] = "hang"
     result = await asyncio.wait_for(health.health(), timeout=10)
     assert result.status == "degraded"
-    assert result.checks["postgres"].startswith("error:")
-
-
-@pytest.mark.asyncio
-async def test_health_hanging_qdrant_times_out(deps_ok) -> None:
-    deps_ok["qdrant"] = "hang"
-    result = await asyncio.wait_for(health.health(), timeout=10)
-    assert result.status == "degraded"
-    assert result.checks["qdrant"].startswith("error:")
-    assert result.checks["redis"] == "ok"
+    assert result.checks[check_name] == "error: TimeoutError"
+    for other, value in result.checks.items():
+        if other != check_name:
+            assert value == "ok", (other, value)

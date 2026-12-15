@@ -49,7 +49,10 @@ def test_access_token_jti_unique_and_exp_about_15_minutes() -> None:
 
     assert jti1 != jti2
     assert token1 != token2
-    expected = timedelta(minutes=settings.access_token_expire_minutes)
+    # Contract pinned at 15 minutes, not derived from settings (review nit):
+    # changing the default must fail here consciously.
+    expected = timedelta(minutes=15)
+    assert settings.access_token_expire_minutes == 15
     assert (
         before + expected - timedelta(seconds=2) <= exp1 <= after + expected + timedelta(seconds=2)
     )

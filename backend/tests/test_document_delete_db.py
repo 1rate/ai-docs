@@ -90,7 +90,11 @@ async def test_delete_document_keeps_citation_with_null_references(
         )
         session.add(chunk)
         await session.flush()
-        assert chunk.qdrant_point_id == chunk.id
+        # Re-read in a fresh identity state: the in-memory assert alone is a
+        # tautology (same variable assigned to both fields).
+        session.expunge(chunk)
+        reloaded = await session.get(DocumentChunk, chunk_id)
+        assert reloaded is not None and reloaded.qdrant_point_id == reloaded.id == chunk_id
 
         chat = Chat(user_id=user.id, title="chat")
         session.add(chat)

@@ -138,8 +138,10 @@ def test_main_rejects_bad_production_settings_at_startup() -> None:
     # R4 wiring: deleting validate_production_settings(settings) from main.py
     # must fail this test (subprocess import in a production-shaped env).
     backend_dir = Path(__file__).resolve().parent.parent
+    # Minimal explicit env (review nit): inherit only what the interpreter
+    # needs to start; stray vars cannot shadow `app` or perturb settings.
     env = {
-        **os.environ,
+        **{k: os.environ[k] for k in ("PATH", "SystemRoot", "TEMP", "TMP") if k in os.environ},
         "APP_ENV": "production",
         "JWT_SECRET_KEY": DEFAULT_JWT_SECRET,
         "COOKIE_SECURE": "true",

@@ -166,6 +166,8 @@ async def test_list_messages_newest_page_ascending_with_citations() -> None:
         position=0,
         created_at=BASE,
     )
+    # NOTE: pre-attached because StatementSession doesn't run selectinload;
+    # the real-PG owner+citations path is covered in test_chat_isolation_db.
     messages[-1].citations = [citation]
     db = StatementSession({Chat: [chat], Message: messages})
 
@@ -254,6 +256,8 @@ async def test_create_message_success_persists_and_streams_in_order(monkeypatch)
     # C13: token* -> citation* -> done, in that order.
     assert kinds[0] == "token"
     assert kinds[-2:] == ["citation", "done"]
+    # Token contents actually reconstruct the answer (review finding).
+    assert "".join(d["content"] for k, d in events if k == "token") == "Ответ по документам"
 
     user_messages = [o for o in db.added if isinstance(o, Message) and o.role == MessageRole.user]
     assistants = [o for o in db.added if isinstance(o, Message) and o.role == MessageRole.assistant]

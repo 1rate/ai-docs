@@ -59,6 +59,12 @@ async def test_list_documents_admin_filters_and_pagination() -> None:
     assert [d.id for d in page1.items] == [docs[4].id, docs[3].id]
     assert (page1.total, page1.page, page1.page_size) == (5, 1, 2)
 
+    page2 = await documents.list_documents(
+        page=2, page_size=2, status_filter=None, doc_type=None, doc_date=None, db=db, _=_admin()
+    )
+    assert [d.id for d in page2.items] == [docs[2].id, docs[1].id]
+    assert page2.total == 5
+
     by_status = await documents.list_documents(
         page=1,
         page_size=20,
@@ -110,6 +116,7 @@ async def test_update_document_changes_only_set_fields() -> None:
     )
 
     assert doc.description == "new description"
+    assert db.commits == 1
     # unset fields keep their values (exclude_unset)
     assert doc.jurisdiction == "RU"
     assert doc.doc_type == "law"

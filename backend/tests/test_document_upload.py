@@ -191,7 +191,8 @@ async def test_upload_minio_failure_is_502_and_no_db_row(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 async def test_upload_enqueue_failure_leaves_committed_pending_document(monkeypatch) -> None:
-    _patch_storage(monkeypatch, uploaded=[])
+    deleted: list[str] = []
+    _patch_storage(monkeypatch, uploaded=[], deleted=deleted)
 
     async def broken_enqueue(_document_id):
         raise ConnectionError("redis down")
@@ -206,12 +207,14 @@ async def test_upload_enqueue_failure_leaves_committed_pending_document(monkeypa
     assert result.status.value == "pending"
     assert db.committed
     assert db.added[0].status.value == "pending"
+    assert deleted == []  # committed row must keep its storage object
 
 
 @pytest.mark.asyncio
 async def test_upload_happy_path_metadata(monkeypatch) -> None:
     uploaded: list[str] = []
-    _patch_storage(monkeypatch, uploaded=uploaded)
+    deleted: list[str] = []
+    _patch_storage(monkeypatch, uploaded=uploaded, deleted=deleted)
     enqueued: list[str] = []
 
     async def fake_enqueue(document_id):
@@ -238,3 +241,4 @@ async def test_upload_happy_path_metadata(monkeypatch) -> None:
     assert document.file_hash == hashlib.sha256(content).hexdigest()
     assert uploaded == [document.storage_key]
     assert enqueued == [str(document.id)]
+    assert deleted == []

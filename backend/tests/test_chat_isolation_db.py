@@ -70,6 +70,13 @@ async def test_foreign_chat_404_on_real_pg_and_delete_cascades(db_session) -> No
 
     # owner can read; stranger's chat list stays empty
     assert (await chats.get_chat(chat.id, db=db_session, user=owner)).id == chat.id
+    # Owner list_messages loads citations via selectinload on real PG
+    # (review finding: the statement-fake citation assert echoes its fixture).
+    owner_messages = await chats.list_messages(
+        chat.id, page=1, page_size=10, db=db_session, user=owner
+    )
+    assert [m.id for m in owner_messages.items] == [message.id]
+    assert [c.source_text for c in owner_messages.items[0].citations] == ["snapshot"]
     mine = await chats.list_chats(page=1, page_size=10, archived=None, db=db_session, user=stranger)
     assert mine.total == 0
 
