@@ -1,5 +1,7 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_JWT_SECRET = "dev-change-me-in-production-min-32-chars"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -9,8 +11,8 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "ai-docs"
-    app_env: str = "dev"
-    debug: bool = True
+    app_env: str = "production"
+    debug: bool = False
 
     database_url: str = "postgresql+asyncpg://ai_docs:ai_docs@localhost:5432/ai_docs"
     redis_url: str = "redis://localhost:6379/0"
@@ -34,18 +36,20 @@ class Settings(BaseSettings):
     rag_top_k: int = 5
     chat_history_limit: int = 10
 
-    jwt_secret_key: str = "dev-change-me-in-production-min-32-chars"
+    jwt_secret_key: str = DEFAULT_JWT_SECRET
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
 
     access_cookie_name: str = "access_token"
     refresh_cookie_name: str = "refresh_token"
-    cookie_secure: bool = False
+    cookie_secure: bool = True
     cookie_samesite: str = "lax"
     cookie_domain: str = ""
 
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173"
+
+    trusted_proxy: bool = False
 
     rate_limit_login_limit: int = 10
     rate_limit_login_window_seconds: int = 60
@@ -59,6 +63,21 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> list[str]:
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+
+def validate_production_settings(config: Settings) -> None:
+    if config.app_env == "dev":
+        return
+    if (
+        config.jwt_secret_key == DEFAULT_JWT_SECRET
+        or len(config.jwt_secret_key) < 32
+        or not config.cookie_secure
+    ):
+        raise RuntimeError(
+            "JWT_SECRET_KEY must be set to a non-default value of at least 32 "
+            "characters and COOKIE_SECURE must be enabled "
+            f"when APP_ENV={config.app_env!r}"
+        )
 
 
 settings = Settings()

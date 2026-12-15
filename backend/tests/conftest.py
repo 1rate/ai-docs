@@ -1,5 +1,8 @@
 import os
 
+# Settings default to production; tests run the dev profile.
+os.environ.setdefault("APP_ENV", "dev")
+
 import app.models  # noqa: F401  (registers tables on Base.metadata)
 import pytest
 import pytest_asyncio
