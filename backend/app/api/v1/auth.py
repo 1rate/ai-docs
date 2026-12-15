@@ -68,7 +68,7 @@ async def register(
     db: AsyncSession = Depends(get_db),
     _: None = Depends(_register_limit),
 ) -> User:
-    existing = await db.execute(select(User).where(User.email == body.email))
+    existing = await db.execute(select(User).where(User.email == body.email.lower()))
     if existing.scalar_one_or_none() is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

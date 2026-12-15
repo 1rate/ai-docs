@@ -1,3 +1,4 @@
+import logging
 import uuid
 from typing import Optional
 
@@ -14,6 +15,8 @@ from app.db.session import get_db
 from app.models.enums import UserRole
 from app.models.user import User
 from app.services.token_blacklist import is_access_token_blacklisted
+
+logger = logging.getLogger(__name__)
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -51,7 +54,14 @@ async def get_current_user(
     except (jwt.PyJWTError, ValueError):
         raise credentials_exception from None
 
-    if await is_access_token_blacklisted(jti):
+    try:
+        blacklisted = await is_access_token_blacklisted(jti)
+    except Exception as exc:
+        # Fail closed (A9 contract): a dead blacklist store must not let a
+        # possibly-revoked token through, and must not surface as a 500.
+        logger.warning("Token blacklist check failed: %s", exc)
+        raise credentials_exception from None
+    if blacklisted:
         raise credentials_exception
 
     result = await db.execute(select(User).where(User.id == user_id))

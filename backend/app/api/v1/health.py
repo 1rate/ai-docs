@@ -19,8 +19,11 @@ async def health() -> HealthResponse:
     checks = {}
 
     try:
-        async with AsyncSessionLocal() as session:
-            await session.execute(text("SELECT 1"))
+        async def _pg_check() -> None:
+            async with AsyncSessionLocal() as session:
+                await session.execute(text("SELECT 1"))
+
+        await asyncio.wait_for(_pg_check(), timeout=CHECK_TIMEOUT_SECONDS)
         checks["postgres"] = "ok"
     except Exception as exc:
         checks["postgres"] = f"error: {exc.__class__.__name__}"
@@ -32,7 +35,7 @@ async def health() -> HealthResponse:
         checks["redis"] = f"error: {exc.__class__.__name__}"
 
     try:
-        await qdrant_store.ping()
+        await asyncio.wait_for(qdrant_store.ping(), timeout=CHECK_TIMEOUT_SECONDS)
         checks["qdrant"] = "ok"
     except Exception as exc:
         checks["qdrant"] = f"error: {exc.__class__.__name__}"

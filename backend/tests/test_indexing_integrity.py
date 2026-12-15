@@ -30,6 +30,7 @@ class FakeQdrantClient:
         self.events = events
         self.points: list = []
         self.deleted: list[str] = []
+        self.stored: dict = {}
         self.collection_exists_calls = 0
 
     async def collection_exists(self, _name: str) -> bool:
@@ -39,10 +40,17 @@ class FakeQdrantClient:
     async def upsert(self, *, collection_name: str, points: list) -> None:
         self.events.append("upsert")
         self.points.extend(points)
+        for point in points:
+            self.stored[str(point.id)] = point
 
     async def delete(self, *, collection_name: str, points_selector) -> None:
         self.events.append("delete-points")
         self.deleted.extend(points_selector.points)
+        for point_id in points_selector.points:
+            self.stored.pop(str(point_id), None)
+
+    async def retrieve(self, *, collection_name: str, ids: list, **_kwargs) -> list:
+        return [self.stored[str(i)] for i in ids if str(i) in self.stored]
 
     async def query_points(self, **_kwargs) -> SimpleNamespace:
         return SimpleNamespace(points=[])
