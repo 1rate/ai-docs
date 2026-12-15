@@ -66,13 +66,23 @@ class FakeResult:
         self._one = one
 
     def scalar_one_or_none(self):
+        from sqlalchemy.exc import MultipleResultsFound
+
         if self._one is not None:
             return self._one
-        return self._rows[0] if len(self._rows) == 1 else None
+        if len(self._rows) > 1:
+            raise MultipleResultsFound("multiple rows returned by scalar_one_or_none")
+        return self._rows[0] if self._rows else None
 
     def scalar_one(self):
+        from sqlalchemy.exc import MultipleResultsFound, NoResultFound
+
         if self._one is not None:
             return self._one
+        if not self._rows:
+            raise NoResultFound("no row returned by scalar_one")
+        if len(self._rows) > 1:
+            raise MultipleResultsFound("multiple rows returned by scalar_one")
         return self._rows[0]
 
     def scalars(self):
@@ -85,22 +95,22 @@ class FakeResult:
         return list(self._rows)
 
 
-def _flatten_clauses(clause, out):
-    if clause is None:
-        return
-    clauses = getattr(clause, "clauses", None)
-    if clauses:
-        for sub in clauses:
-            _flatten_clauses(sub, out)
-        return
-    out.append(clause)
-
-
 def _clause_matches(row, clause) -> bool:
+    # BooleanClauseList (AND/OR tree): preserve the operator instead of
+    # flattening OR into AND (review finding, conftest latent risk).
+    clauses = getattr(clause, "clauses", None)
+    if clauses is not None:
+        op = getattr(clause.operator, "__name__", str(clause.operator))
+        results = [_clause_matches(row, sub) for sub in clauses]
+        if "or" in op:
+            return any(results)
+        if "and" in op:
+            return all(results)
+        raise AssertionError(f"StatementSession: unsupported boolean operator {op!r}")
     left = clause.left
     column = getattr(left, "key", None) or getattr(left, "name", None)
     if column is None:
-        return True
+        raise AssertionError(f"StatementSession: unsupported clause (no column): {clause!r}")
     right = clause.right
     value = getattr(right, "value", right)
     if not hasattr(right, "value"):
@@ -113,8 +123,10 @@ def _clause_matches(row, clause) -> bool:
         return actual is value
     if op.endswith("ne"):
         return actual != value
-    if op in ("in_op",):
+    if op in ("in_op", "in"):
         return actual in (value or [])
+    if op in ("notin_op", "not_in"):
+        return actual not in (value or [])
     if op.endswith("ge"):
         return actual is not None and actual >= value
     if op.endswith("lt"):
@@ -123,13 +135,12 @@ def _clause_matches(row, clause) -> bool:
         return actual is not None and actual <= value
     if op.endswith("gt"):
         return actual is not None and actual > value
-    return True
+    raise AssertionError(f"StatementSession: unsupported operator {op!r} in {clause!r}")
 
 
 def _matches(row, statement) -> bool:
-    clauses: list = []
-    _flatten_clauses(getattr(statement, "whereclause", None), clauses)
-    return all(_clause_matches(row, clause) for clause in clauses)
+    clause = getattr(statement, "whereclause", None)
+    return True if clause is None else _clause_matches(row, clause)
 
 
 def _bind_value(clause, default):
@@ -193,6 +204,16 @@ class StatementSession:
                         key = getattr(column, "key", column)
                         setattr(row, key, getattr(bound, "value", bound))
             return FakeResult()
+        if entity is None:
+            # count()-style select: recover the single FROM entity so rows of
+            # other entities in a mixed session are not counted.
+            froms = list(getattr(statement, "_froms", None) or [])
+            if len(froms) == 1:
+                table_name = getattr(froms[0], "name", None)
+                entity = next(
+                    (cls for cls in self.rows if getattr(cls, "__tablename__", None) == table_name),
+                    None,
+                )
         if entity:
             rows = [r for r in self._entity_rows(entity) if _matches(r, statement)]
         else:
@@ -209,11 +230,20 @@ class StatementSession:
                 column = getattr(expr, "key", None) or getattr(expr, "name", None)
                 if column is None:
                     continue
-                descending = "desc" in str(element).lower()
+                estr = str(element).lower()
+                descending = "desc" in estr
+                # PG defaults: ASC -> NULLS LAST, DESC -> NULLS FIRST; honour
+                # explicit nullsfirst()/nullslast() modifiers when present.
+                if "nulls first" in estr:
+                    nulls_first = True
+                elif "nulls last" in estr:
+                    nulls_first = False
+                else:
+                    nulls_first = descending
                 nones = [r for r in rows if getattr(r, column, None) is None]
                 vals = [r for r in rows if getattr(r, column, None) is not None]
                 vals.sort(key=lambda r: getattr(r, column), reverse=descending)
-                rows = vals + nones
+                rows = (nones + vals) if nulls_first else (vals + nones)
         if entity is None:  # count() select
             return FakeResult(one=len(rows))
         offset = _bind_value(getattr(statement, "_offset_clause", None), 0)
