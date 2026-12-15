@@ -385,3 +385,27 @@ async def test_upsert_chunks_rejects_mismatched_lengths() -> None:
             embeddings=[[0.1]],
             chunk_indexes=[0, 1],
         )
+
+
+@pytest.mark.asyncio
+async def test_index_document_restore_failure_does_not_mask_db_error(monkeypatch) -> None:
+    # If restoring overwritten vectors itself fails, the original DB error
+    # still propagates (and new points are still cleaned up).
+    document = _document(chunk_count=2)
+    old_rows = [_chunk_row(document.id, index, f"old {index}") for index in range(2)]
+    events: list[str] = []
+    db = FakeSession(old_rows, events, fail_flush=True)
+    client = FakeQdrantClient(events)
+    _seed_stored(client, old_rows)
+    _prepare_indexing(monkeypatch, client, chunks=["one", "two", "three"])
+
+    async def failing_restore(_points) -> None:
+        raise ConnectionError("qdrant restore down")
+
+    monkeypatch.setattr(qdrant_store, "restore_points", failing_restore)
+
+    with pytest.raises(RuntimeError, match="db down"):
+        await indexing.index_document(db, document)
+
+    (new_row,) = db.added
+    assert client.deleted == [str(new_row.id)]
