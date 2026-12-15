@@ -1,3 +1,4 @@
+import hashlib
 import uuid
 from types import SimpleNamespace
 
@@ -68,10 +69,18 @@ class FakeResult:
 
 
 class FakeSession:
-    def __init__(self, rows: list, events: list[str], *, fail_flush: bool = False) -> None:
+    def __init__(
+        self,
+        rows: list,
+        events: list[str],
+        *,
+        fail_flush: bool = False,
+        status_rows: list | None = None,
+    ) -> None:
         self.rows = rows
         self.events = events
         self.fail_flush = fail_flush
+        self.status_rows = status_rows or []
         self.added: list[DocumentChunk] = []
         self.status_added: list = []
         self.deletes: list = []
@@ -83,7 +92,7 @@ class FakeSession:
             return FakeResult([])
         entity = statement.column_descriptions[0]["entity"]
         if entity is DocumentIndexStatus:
-            return FakeResult([])
+            return FakeResult(self.status_rows)
         self.events.append("select")
         return FakeResult(self.rows)
 
@@ -98,6 +107,20 @@ class FakeSession:
         self.events.append("flush")
         if self.fail_flush:
             raise RuntimeError("db down")
+
+
+def _seed_stored(client: FakeQdrantClient, rows: list) -> None:
+    for row in rows:
+        client.stored[str(row.id)] = SimpleNamespace(
+            id=str(row.id),
+            vector=[0.9],
+            payload={
+                "document_id": str(row.document_id),
+                "chunk_id": str(row.id),
+                "chunk_index": row.chunk_index,
+                "content": row.content,
+            },
+        )
 
 
 def _prepare_indexing(monkeypatch, client, *, chunks: list[str], fail_embed: bool = False):
@@ -122,32 +145,44 @@ def _prepare_indexing(monkeypatch, client, *, chunks: list[str], fail_embed: boo
     monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)
 
 
-@pytest.mark.asyncio
-async def test_index_document_updates_rows_in_place_and_drops_stale_points(monkeypatch) -> None:
-    document = SimpleNamespace(
+def _document(chunk_count=3):
+    return SimpleNamespace(
         id=uuid.uuid4(),
         storage_key="k/file.txt",
         mime_type="text/plain",
         filename="file.txt",
-        chunk_count=3,
+        chunk_count=chunk_count,
     )
+
+
+@pytest.mark.asyncio
+async def test_index_document_updates_rows_in_place_and_drops_stale_points(monkeypatch) -> None:
+    document = _document()
     old_rows = [_chunk_row(document.id, index, f"old {index}") for index in range(3)]
     events: list[str] = []
     db = FakeSession(old_rows, events)
     client = FakeQdrantClient(events)
+    _seed_stored(client, old_rows)
     _prepare_indexing(monkeypatch, client, chunks=["one", "two"])
 
     await indexing.index_document(db, document)
 
-    # One point per chunk, carrying the DB row id so citations resolve.
+    # I5: the Qdrant point id itself (not only payload chunk_id) is the chunk row id.
+    assert [point.id for point in client.points] == [str(old_rows[0].id), str(old_rows[1].id)]
     assert [point.payload["chunk_id"] for point in client.points] == [
         str(old_rows[0].id),
         str(old_rows[1].id),
     ]
+    assert all(point.payload["document_id"] == str(document.id) for point in client.points)
+    assert [point.payload["chunk_index"] for point in client.points] == [0, 1]
+    assert [point.payload["content"] for point in client.points] == ["one", "two"]
     # Same rows, same ids: nothing is deleted and re-added.
     assert db.added == []
     assert old_rows[0].content == "one"
     assert old_rows[1].content == "two"
+    # I8: content_hash is the sha256 of the stored content.
+    assert old_rows[0].content_hash == hashlib.sha256(b"one").hexdigest()
+    assert old_rows[1].content_hash == hashlib.sha256(b"two").hexdigest()
     assert old_rows[0].qdrant_point_id == old_rows[0].id
     assert old_rows[0].embedding_model == settings.embedding_model
     assert old_rows[0].page_number == 1
@@ -159,23 +194,19 @@ async def test_index_document_updates_rows_in_place_and_drops_stale_points(monke
     # Only the removed chunk's DB row and point go away.
     assert "chunk_index >=" in str(db.deletes[0])
     assert client.deleted == [str(old_rows[2].qdrant_point_id)]
-    # Vectors exist before the DB is rewritten; stale vectors go after.
     assert events == ["select", "upsert", "delete-rows", "flush", "delete-points"]
 
 
 @pytest.mark.asyncio
-async def test_index_document_drops_new_vectors_when_db_write_fails(monkeypatch) -> None:
-    document = SimpleNamespace(
-        id=uuid.uuid4(),
-        storage_key="k/file.txt",
-        mime_type="text/plain",
-        filename="file.txt",
-        chunk_count=2,
-    )
+async def test_index_document_restores_overwritten_vectors_when_db_write_fails(
+    monkeypatch,
+) -> None:
+    document = _document(chunk_count=2)
     old_rows = [_chunk_row(document.id, index, f"old {index}") for index in range(2)]
     events: list[str] = []
     db = FakeSession(old_rows, events, fail_flush=True)
     client = FakeQdrantClient(events)
+    _seed_stored(client, old_rows)
     _prepare_indexing(monkeypatch, client, chunks=["one", "two", "three"])
 
     with pytest.raises(RuntimeError, match="db down"):
@@ -184,20 +215,19 @@ async def test_index_document_drops_new_vectors_when_db_write_fails(monkeypatch)
     (new_row,) = db.added
     assert new_row.chunk_index == 2
     assert new_row.id == new_row.qdrant_point_id
-    # Only the vector created by this failed run is rolled back.
+    # Only the vector created by this failed run is rolled back (deleted)...
     assert client.deleted == [str(new_row.id)]
+    assert str(new_row.id) not in client.stored
+    # ...and the in-place overwritten points are restored to their pre-run
+    # vectors, so PG and Qdrant do not diverge (I7).
+    assert client.stored[str(old_rows[0].id)].payload["content"] == "old 0"
+    assert client.stored[str(old_rows[1].id)].payload["content"] == "old 1"
     assert document.chunk_count == 2
 
 
 @pytest.mark.asyncio
 async def test_index_document_writes_nothing_when_embeddings_fail(monkeypatch) -> None:
-    document = SimpleNamespace(
-        id=uuid.uuid4(),
-        storage_key="k/file.txt",
-        mime_type="text/plain",
-        filename="file.txt",
-        chunk_count=1,
-    )
+    document = _document(chunk_count=1)
     events: list[str] = []
     db = FakeSession([_chunk_row(document.id, 0, "old")], events)
     client = FakeQdrantClient(events)
@@ -209,6 +239,38 @@ async def test_index_document_writes_nothing_when_embeddings_fail(monkeypatch) -
     assert events == []
     assert client.points == []
     assert client.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_mark_index_current_deactivates_other_collections(monkeypatch) -> None:
+    # I9: exactly one current status per document after indexing.
+    document = _document(chunk_count=0)
+    current = DocumentIndexStatus(
+        document_id=document.id,
+        qdrant_collection=settings.qdrant_collection,
+        embedding_model="old-model",
+        chunk_count=9,
+        is_current=True,
+    )
+    stale = DocumentIndexStatus(
+        document_id=document.id,
+        qdrant_collection="document_chunks_v1",
+        embedding_model="old-model",
+        chunk_count=7,
+        is_current=True,
+    )
+    events: list[str] = []
+    db = FakeSession([], events, status_rows=[current, stale])
+    client = FakeQdrantClient(events)
+    _prepare_indexing(monkeypatch, client, chunks=["one"])
+
+    await indexing.index_document(db, document)
+
+    assert stale.is_current is False
+    assert current.is_current is True
+    assert current.chunk_count == 1
+    assert current.embedding_model == settings.embedding_model
+    assert db.status_added == []
 
 
 @pytest.mark.asyncio
@@ -224,13 +286,36 @@ async def test_search_similar_ensures_collection_once_per_process(monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_embed_texts_rejects_partial_response(monkeypatch) -> None:
+async def test_upsert_chunks_success_point_id_equals_chunk_id(monkeypatch) -> None:
+    # I5 on the success path: PointStruct.id == chunk_id == payload chunk_id.
+    client = FakeQdrantClient([])
+    monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)
+    document_id = uuid.uuid4()
+    ids = [uuid.uuid4(), uuid.uuid4()]
+
+    await qdrant_store.upsert_chunks(
+        document_id=document_id,
+        chunk_ids=ids,
+        contents=["alpha", "beta"],
+        embeddings=[[0.1], [0.2]],
+        chunk_indexes=[0, 1],
+    )
+
+    assert [str(p.id) for p in client.points] == [str(i) for i in ids]
+    assert [p.payload["chunk_id"] for p in client.points] == [str(i) for i in ids]
+    assert all(p.payload["document_id"] == str(document_id) for p in client.points)
+    assert [p.payload["chunk_index"] for p in client.points] == [0, 1]
+    assert [p.payload["content"] for p in client.points] == ["alpha", "beta"]
+
+
+def _embed_client(monkeypatch, *, data=None, fail_status=False, key="test-key"):
     class FakeResponse:
         def raise_for_status(self) -> None:
-            return None
+            if fail_status:
+                raise RuntimeError("HTTP 500")
 
         def json(self) -> dict:
-            return {"data": [{"index": 0, "embedding": [0.1]}]}
+            return {"data": data if data is not None else []}
 
     class FakeClient:
         def __init__(self, *_args, **_kwargs) -> None:
@@ -245,11 +330,49 @@ async def test_embed_texts_rejects_partial_response(monkeypatch) -> None:
         async def post(self, *_args, **_kwargs):
             return FakeResponse()
 
-    monkeypatch.setattr(embeddings.settings, "llm_api_key", "test-key")
+    monkeypatch.setattr(embeddings.settings, "llm_api_key", key)
     monkeypatch.setattr(embeddings, "httpx", SimpleNamespace(AsyncClient=FakeClient))
+
+
+@pytest.mark.asyncio
+async def test_embed_texts_rejects_partial_response(monkeypatch) -> None:
+    _embed_client(monkeypatch, data=[{"index": 0, "embedding": [0.1]}])
 
     with pytest.raises(RuntimeError, match="1 vectors for 2 texts"):
         await embeddings.embed_texts(["one", "two"])
+
+
+@pytest.mark.asyncio
+async def test_embed_texts_empty_input_returns_empty_without_http(monkeypatch) -> None:
+    _embed_client(monkeypatch, key="")
+    assert await embeddings.embed_texts([]) == []
+
+
+@pytest.mark.asyncio
+async def test_embed_texts_without_api_key_raises(monkeypatch) -> None:
+    _embed_client(monkeypatch, key="")
+    with pytest.raises(RuntimeError, match="LLM_API_KEY"):
+        await embeddings.embed_texts(["one"])
+
+
+@pytest.mark.asyncio
+async def test_embed_texts_http_error_propagates(monkeypatch) -> None:
+    _embed_client(monkeypatch, fail_status=True)
+    with pytest.raises(RuntimeError, match="HTTP 500"):
+        await embeddings.embed_texts(["one"])
+
+
+@pytest.mark.asyncio
+async def test_embed_texts_orders_vectors_by_index(monkeypatch) -> None:
+    # Response items arrive reversed; output must follow the input order.
+    _embed_client(
+        monkeypatch,
+        data=[
+            {"index": 1, "embedding": [0.2]},
+            {"index": 0, "embedding": [0.1]},
+        ],
+    )
+    assert await embeddings.embed_texts(["one", "two"]) == [[0.1], [0.2]]
 
 
 @pytest.mark.asyncio
