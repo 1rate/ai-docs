@@ -1345,11 +1345,6 @@
             "title": "Language",
             "default": "ru"
           },
-          "metadata": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Metadata"
-          },
           "uploaded_by": {
             "type": "string",
             "format": "uuid",
@@ -1776,7 +1771,6 @@
           },
           "password": {
             "type": "string",
-            "maxLength": 128,
             "minLength": 8,
             "title": "Password"
           }
@@ -1795,10 +1789,6 @@
           "access_token": {
             "type": "string",
             "title": "Access Token"
-          },
-          "refresh_token": {
-            "type": "string",
-            "title": "Refresh Token"
           },
           "token_type": {
             "type": "string",
@@ -1819,7 +1809,6 @@
         "type": "object",
         "required": [
           "access_token",
-          "refresh_token",
           "access_expires_at",
           "refresh_expires_at"
         ],

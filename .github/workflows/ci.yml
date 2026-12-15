@@ -12,11 +12,29 @@ on:
       - ".github/workflows/ci.yml"
 
 jobs:
-  lint-test:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect changed paths
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+
+  lint-unit:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
+    env:
+      APP_ENV: dev
 
     steps:
       - name: Checkout
@@ -39,6 +57,98 @@ jobs:
 
       - name: Ruff format
         run: ruff format --check .
+
+      # DB-зависимые тесты сами пропускаются без TEST_DATABASE_URL.
+      - name: Pytest
+        run: pytest -q
+
+  # Основной required check для branch protection: выбрать "integration" в настройках репозитория.
+  integration:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      APP_ENV: dev
+      DATABASE_URL: postgresql+asyncpg://ai_docs:ai_docs@localhost:5432/ai_docs_test
+      TEST_DATABASE_URL: postgresql+asyncpg://ai_docs:ai_docs@localhost:5432/ai_docs_test
+      REDIS_URL: redis://localhost:6379/0
+      QDRANT_URL: http://localhost:6333
+      MINIO_ENDPOINT: localhost:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_BUCKET: documents
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ai_docs
+          POSTGRES_PASSWORD: ai_docs
+          POSTGRES_DB: ai_docs_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ai_docs -d ai_docs_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+      qdrant:
+        image: qdrant/qdrant:v1.16.1
+        ports:
+          - 6333:6333
+        options: >-
+          --health-cmd "bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+      minio:
+        image: bitnamilegacy/minio:2025.7.23-debian-12-r5
+        env:
+          MINIO_ROOT_USER: minioadmin
+          MINIO_ROOT_PASSWORD: minioadmin
+          MINIO_DEFAULT_BUCKETS: documents
+        ports:
+          - 9000:9000
+        options: >-
+          --health-cmd "curl -f http://localhost:9000/minio/health/live"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+          --health-start-period 15s
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install -U pip
+          pip install -r requirements.txt
+
+      - name: Migrate test database
+        run: alembic upgrade head
 
       - name: Pytest
         run: pytest -q

@@ -109,7 +109,6 @@ class Message(Base):
         nullable=True,
     )
     latency_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    langfuse_trace_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
     raw_request: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)
     raw_response: Mapped[Optional[dict[str, Any]]] = mapped_column(JSONB, nullable=True)

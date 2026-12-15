@@ -23,6 +23,8 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    env:
+      APP_ENV: dev
 
     steps:
       - name: Checkout

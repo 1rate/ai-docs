@@ -1,5 +1,4 @@
 import uuid
-from datetime import datetime, timezone
 from typing import Optional
 
 import jwt
@@ -93,19 +92,3 @@ async def rate_limit_chat_messages(
         window_seconds=settings.rate_limit_chat_window_seconds,
     )
     return user
-
-
-def get_token_expiry_from_access(token: str) -> datetime:
-    payload = decode_access_token(token)
-    exp = payload.get("exp")
-    if isinstance(exp, datetime):
-        return exp if exp.tzinfo else exp.replace(tzinfo=timezone.utc)
-    return datetime.fromtimestamp(int(exp), tz=timezone.utc)
-
-
-def get_access_jti(token: str) -> str:
-    payload = decode_access_token(token)
-    jti = payload.get("jti")
-    if not jti:
-        raise ValueError("Missing jti")
-    return str(jti)

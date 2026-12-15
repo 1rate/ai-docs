@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Any, Optional
+from typing import Optional
 
 from sqlalchemy import (
     DateTime,
@@ -10,9 +10,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
-    text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -39,7 +38,8 @@ class DocumentChunk(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     token_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-
+    # Location in the source file from paged chunking; char_* are offsets into
+    # the raw extracted text of that page (content is its whitespace-normalized slice).
     page_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     section_title: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     section_number: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
@@ -52,13 +52,6 @@ class DocumentChunk(Base):
         nullable=False,
     )
     embedding_model: Mapped[str] = mapped_column(String(100), nullable=False)
-    metadata_: Mapped[dict[str, Any]] = mapped_column(
-        "metadata",
-        JSONB,
-        default=dict,
-        server_default=text("'{}'::jsonb"),
-        nullable=False,
-    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
