@@ -1,3 +1,4 @@
+import asyncio
 from functools import lru_cache
 from typing import Any, Optional
 from uuid import UUID
@@ -37,6 +38,23 @@ async def ensure_collection() -> None:
     )
 
 
+_ensure_lock = asyncio.Lock()
+_ensure_done = False
+
+
+async def _ensure_collection_once() -> None:
+    # A fresh deployment has never uploaded, so the collection only appears
+    # when something asks for it. Retried per process until it succeeds.
+    global _ensure_done
+    if _ensure_done:
+        return
+    async with _ensure_lock:
+        if _ensure_done:
+            return
+        await ensure_collection()
+        _ensure_done = True
+
+
 async def upsert_chunks(
     *,
     document_id: UUID,
@@ -44,26 +62,33 @@ async def upsert_chunks(
     contents: list[str],
     embeddings: list[list[float]],
     chunk_indexes: list[int],
+    locations: Optional[list[dict[str, Any]]] = None,
 ) -> None:
+    lengths = {len(chunk_ids), len(contents), len(embeddings), len(chunk_indexes)}
+    if locations is not None:
+        lengths.add(len(locations))
+    if len(lengths) != 1:
+        raise ValueError(
+            "chunk_ids, contents, embeddings and chunk_indexes must have "
+            f"equal lengths, got {len(chunk_ids)}, {len(contents)}, "
+            f"{len(embeddings)}, {len(chunk_indexes)}"
+        )
     await ensure_collection()
-    points = [
-        models.PointStruct(
-            id=str(chunk_id),
-            vector=embedding,
-            payload={
-                "document_id": str(document_id),
-                "chunk_id": str(chunk_id),
-                "chunk_index": chunk_index,
-                "content": content,
-            },
-        )
-        for chunk_id, content, embedding, chunk_index in zip(
-            chunk_ids,
-            contents,
-            embeddings,
-            chunk_indexes,
-        )
-    ]
+    points = []
+    for position, (chunk_id, content, embedding, chunk_index) in enumerate(
+        zip(chunk_ids, contents, embeddings, chunk_indexes)
+    ):
+        payload: dict[str, Any] = {
+            "document_id": str(document_id),
+            "chunk_id": str(chunk_id),
+            "chunk_index": chunk_index,
+            "content": content,
+        }
+        if locations is not None:
+            payload.update(
+                {key: value for key, value in locations[position].items() if value is not None}
+            )
+        points.append(models.PointStruct(id=str(chunk_id), vector=embedding, payload=payload))
     await get_qdrant_client().upsert(
         collection_name=settings.qdrant_collection,
         points=points,
@@ -90,13 +115,25 @@ async def delete_by_document_id(document_id: UUID) -> None:
     )
 
 
+async def delete_points(point_ids: list[UUID]) -> None:
+    if not point_ids:
+        return
+    await get_qdrant_client().delete(
+        collection_name=settings.qdrant_collection,
+        points_selector=models.PointIdsList(points=[str(point_id) for point_id in point_ids]),
+    )
+
+
 async def search_similar(
     query_embedding: list[float],
     *,
     limit: int = 5,
     document_id: Optional[UUID] = None,
 ) -> list[models.ScoredPoint]:
-    await ensure_collection()
+    await _ensure_collection_once()
+    # document_id is reserved for restricting search to one document while
+    # excluding its draft/retired editions; the only current caller
+    # (rag.answer_question) does not pass it yet.
     query_filter = None
     if document_id is not None:
         query_filter = models.Filter(

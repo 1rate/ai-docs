@@ -1,5 +1,6 @@
 import time
 import uuid
+from typing import Any, Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,6 +62,21 @@ def _format_history(messages: list[Message]) -> str:
     return "\n".join(lines)
 
 
+def _payload_int(payload: dict[str, Any], key: str) -> Optional[int]:
+    value = payload.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _location_fields(meta: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "page_number": meta.get("page_number"),
+        "section_title": meta.get("section_title"),
+        "section_number": meta.get("section_number"),
+        "char_start": meta.get("char_start"),
+        "char_end": meta.get("char_end"),
+    }
+
+
 def _to_rag_citations(
     legal_citations: list[LegalCitation],
     retrieved: dict[uuid.UUID, dict],
@@ -81,6 +97,7 @@ def _to_rag_citations(
                 relevance_score=item.relevance_score
                 if item.relevance_score is not None
                 else meta["score"],
+                **_location_fields(meta),
             )
         )
 
@@ -92,6 +109,7 @@ def _to_rag_citations(
                     document_id=meta["document_id"],
                     source_text=meta["content"][:400],
                     relevance_score=meta["score"],
+                    **_location_fields(meta),
                 )
             )
     return citations
@@ -131,13 +149,28 @@ async def answer_question(
         chunk_id = uuid.UUID(str(chunk_raw))
         document_id = uuid.UUID(str(document_raw))
         score = float(hit.score) if hit.score is not None else None
-        retrieved[chunk_id] = {
+        # Location is answer-time only (from the Qdrant payload): persisted
+        # Citation rows keep just the source_text snapshot, so history has no
+        # page/section until citation history joins them back from the chunk
+        # row by chunk_id to deep-link into the original file.
+        meta: dict[str, Any] = {
             "document_id": document_id,
             "content": content,
             "score": score,
+            "page_number": _payload_int(payload, "page_number"),
+            "section_title": payload.get("section_title"),
+            "section_number": payload.get("section_number"),
+            "char_start": _payload_int(payload, "char_start"),
+            "char_end": _payload_int(payload, "char_end"),
         }
+        retrieved[chunk_id] = meta
+        location = ""
+        if meta["page_number"] is not None:
+            location += f" page={meta['page_number']}"
+        if meta["section_title"]:
+            location += f" section={meta['section_title']}"
         context_blocks.append(
-            f"[chunk_id={chunk_id} document_id={document_id} score={score}]\n{content}"
+            f"[chunk_id={chunk_id} document_id={document_id} score={score}{location}]\n{content}"
         )
 
     context_text = (
