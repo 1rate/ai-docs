@@ -4,51 +4,55 @@ from unittest.mock import AsyncMock
 
 import pytest
 from app.api.v1 import auth
+from app.core.config import settings
 from app.core.security import DUMMY_PASSWORD_HASH, hash_password, verify_password
+from app.db.session import get_db
+from app.main import app
 from app.models.enums import UserRole
+from app.models.user import User
 from app.schemas.auth import LoginRequest, RegisterRequest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 from starlette.responses import Response
 
-
-class EmptyUserResult:
-    def scalar_one_or_none(self):
-        return None
+from tests.conftest import StatementSession
 
 
-class FakeDb:
-    async def execute(self, *_args, **_kwargs):
-        return EmptyUserResult()
+class FakeDb(StatementSession):
+    def __init__(self) -> None:
+        super().__init__({})
 
 
 class UserDb:
-    """Returns one preset user for the email SELECT; records added users."""
+    """Statement-interpreting fake over a real User row (review finding):
+    the email WHERE clause is really evaluated, so mixed-case tests fail if
+    production drops `.lower()` from the lookup."""
 
     def __init__(self, user, *, fail_commit=False):
         self.user = user
         self.fail_commit = fail_commit
-        self.added = []
         self.rolled_back = False
+        self._session = StatementSession({User: [user]} if user is not None else {})
 
-    async def execute(self, *_args, **_kwargs):
-        preset = self.user
+    @property
+    def added(self):
+        return self._session.added
 
-        class Result:
-            def scalar_one_or_none(self):
-                return preset
-
-        return Result()
+    async def execute(self, statement):
+        return await self._session.execute(statement)
 
     def add(self, instance) -> None:
-        self.added.append(instance)
+        self._session.add(instance)
 
     async def commit(self) -> None:
         if self.fail_commit:
             raise IntegrityError("INSERT INTO users", {}, Exception("duplicate key"))
+        await self._session.commit()
 
     async def rollback(self) -> None:
         self.rolled_back = True
+        await self._session.rollback()
 
     async def refresh(self, _instance) -> None:
         return None
@@ -193,27 +197,37 @@ async def test_register_race_unique_violation_is_409_not_500() -> None:
     assert db.added[0].email == "user@example.com"
 
 
-@pytest.mark.asyncio
-async def test_refresh_endpoint_maps_value_error_to_401_and_clears_cookies(monkeypatch) -> None:
-    from starlette.requests import Request
-
+def test_refresh_endpoint_maps_value_error_to_401_and_clears_cookies_on_wire(monkeypatch) -> None:
+    # Wire-level (review finding): cookies cleared on the injected Response
+    # are dropped when the endpoint raises, so this must go through routing.
     async def broken_rotate(db, *, raw_refresh_token: str):
         raise ValueError("Refresh token revoked")
 
     monkeypatch.setattr(auth, "rotate_refresh_token", broken_rotate)
-    request = Request(
-        {
-            "type": "http",
-            "headers": [(b"cookie", b"refresh_token=raw-token")],
-            "client": ("10.0.0.5", 1234),
-        }
+
+    async def fake_db():
+        yield FakeDb()
+
+    async def no_limit():
+        return None
+
+    app.dependency_overrides[get_db] = fake_db
+    app.dependency_overrides[auth._refresh_limit] = no_limit
+    try:
+        response = TestClient(app, raise_server_exceptions=False).post(
+            "/api/v1/auth/refresh",
+            cookies={settings.refresh_cookie_name: "raw-token"},
+        )
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(auth._refresh_limit, None)
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Refresh token revoked"
+    cookies = response.headers.get_list("set-cookie")
+    assert any(f"{settings.access_cookie_name}=" in c and "Max-Age=0" in c for c in cookies), (
+        cookies
     )
-    response = Response()
-
-    with pytest.raises(HTTPException) as exc_info:
-        await auth.refresh(request, response, db=FakeDb())
-
-    assert exc_info.value.status_code == 401
-    cookies = response.headers.getlist("set-cookie")
-    assert any("access_token=" in cookie and "Max-Age=0" in cookie for cookie in cookies)
-    assert any("refresh_token=" in cookie and "Max-Age=0" in cookie for cookie in cookies)
+    assert any(f"{settings.refresh_cookie_name}=" in c and "Max-Age=0" in c for c in cookies), (
+        cookies
+    )

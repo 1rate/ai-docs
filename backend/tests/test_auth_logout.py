@@ -92,4 +92,5 @@ async def test_logout_with_garbage_access_token_still_clears_cookies(monkeypatch
     assert result.detail == "Logged out"
     blacklist.assert_not_awaited()
     cookies = response.headers.getlist("set-cookie")
-    assert any("access_token=" in cookie for cookie in cookies)
+    assert any("access_token=" in c and "Max-Age=0" in c for c in cookies), cookies
+    assert any("refresh_token=" in c and "Max-Age=0" in c for c in cookies), cookies

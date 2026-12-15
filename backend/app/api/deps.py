@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from typing import Optional
@@ -55,7 +56,7 @@ async def get_current_user(
         raise credentials_exception from None
 
     try:
-        blacklisted = await is_access_token_blacklisted(jti)
+        blacklisted = await asyncio.wait_for(is_access_token_blacklisted(jti), timeout=3)
     except Exception as exc:
         # Fail closed (A9 contract): a dead blacklist store must not let a
         # possibly-revoked token through, and must not surface as a 500.

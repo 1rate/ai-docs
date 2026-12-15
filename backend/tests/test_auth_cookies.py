@@ -53,11 +53,20 @@ def test_clear_auth_cookies_empties_with_matching_paths(monkeypatch) -> None:
     cookies = _headers(response)
 
     for name, path in (
-        (settings.access_cookie_name, "Path=/"),
+        (settings.access_cookie_name, "Path=/;"),
         (settings.refresh_cookie_name, "Path=/api/v1/auth"),
     ):
         header = cookies[name]
-        assert header.startswith(f'{name}=""') or header.startswith(f"{name}=")
+        # Exact empty value: a stale non-empty value must fail here.
+        assert header.split(";", 1)[0] == f'{name}=""', header
         assert "Max-Age=0" in header
         assert path in header
         assert "HttpOnly" in header
+        assert "Secure" in header
+        assert "SameSite=lax" in header
+
+
+def test_auth_cookie_defaults_are_secure_and_lax() -> None:
+    # Defaults pinned without monkeypatch wiring (review nit).
+    assert settings.cookie_secure is True
+    assert settings.cookie_samesite == "lax"

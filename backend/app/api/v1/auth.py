@@ -4,6 +4,7 @@ from typing import Optional
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -149,7 +150,7 @@ async def refresh(
     response: Response,
     db: AsyncSession = Depends(get_db),
     _: None = Depends(_refresh_limit),
-) -> TokenResponse:
+) -> "TokenResponse | JSONResponse":
     raw_refresh: Optional[str] = request.cookies.get(settings.refresh_cookie_name)
     if not raw_refresh:
         raise HTTPException(
@@ -159,11 +160,13 @@ async def refresh(
     try:
         issued, _user = await rotate_refresh_token(db, raw_refresh_token=raw_refresh)
     except ValueError as exc:
-        clear_auth_cookies(response)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=str(exc),
-        ) from exc
+        # Return the response instead of raising: headers set on the injected
+        # Response are dropped when an exception propagates to middleware.
+        error_response = JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED, content={"detail": str(exc)}
+        )
+        clear_auth_cookies(error_response)
+        return error_response
 
     _set_session_cookies(response, issued)
     return TokenResponse(

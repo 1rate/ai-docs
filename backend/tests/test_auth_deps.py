@@ -8,8 +8,11 @@ from app.api import deps
 from app.core.config import settings
 from app.core.security import create_access_token
 from app.models.enums import UserRole
+from app.models.user import User
 from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
+
+from tests.conftest import StatementSession
 
 
 def _request(cookie_token: str | None = None) -> Request:
@@ -23,20 +26,12 @@ def _bearer(token: str) -> HTTPAuthorizationCredentials:
     return HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
 
 
-class _Result:
+class _Db(StatementSession):
+    """Statement-interpreting fake (review finding): the User.id WHERE clause
+    is really evaluated against the row, so dropping the filter fails here."""
+
     def __init__(self, user):
-        self._user = user
-
-    def scalar_one_or_none(self):
-        return self._user
-
-
-class _Db:
-    def __init__(self, user):
-        self._user = user
-
-    async def execute(self, _statement):
-        return _Result(self._user)
+        super().__init__({User: [user]} if user is not None else {})
 
 
 def _user(**overrides) -> SimpleNamespace:
@@ -50,9 +45,13 @@ def _valid_token(user_id) -> str:
     return token
 
 
-async def _call(token=None, db_user=None, *, via_cookie=False):
+async def _call(token=None, db_user=None, *, via_cookie=False, bearer_token=None):
     request = _request(token if via_cookie else None)
-    bearer = None if via_cookie else (_bearer(token) if token else None)
+    bearer = (
+        _bearer(bearer_token if bearer_token is not None else (token if not via_cookie else None))
+        if (bearer_token is not None or (token and not via_cookie))
+        else None
+    )
     return await deps.get_current_user(request, bearer=bearer, db=_Db(db_user))
 
 
@@ -160,3 +159,44 @@ async def test_get_current_admin_rejects_non_admin_403_and_allows_admin() -> Non
 
     admin = _user(role=UserRole.admin)
     assert await deps.get_current_admin(current_user=admin) is admin
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_expired_token_is_401() -> None:
+    user = _user()
+    token, _j, _e = create_access_token(
+        subject=str(user.id), role="user", expires_delta=timedelta(minutes=-5)
+    )
+    with pytest.raises(HTTPException) as exc:
+        await _call(token=token, db_user=user)
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_get_current_user_refresh_type_token_is_401() -> None:
+    user = _user()
+    future = datetime.now(timezone.utc) + timedelta(minutes=5)
+    token = jwt.encode(
+        {
+            "sub": str(user.id),
+            "role": "user",
+            "type": "refresh",
+            "jti": str(uuid.uuid4()),
+            "exp": future,
+        },
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+    with pytest.raises(HTTPException) as exc:
+        await _call(token=token, db_user=user)
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_bearer_takes_precedence_over_cookie() -> None:
+    # _extract_access_token prefers Bearer: valid cookie + invalid Bearer -> 401.
+    user = _user()
+    good = _valid_token(user.id)
+    with pytest.raises(HTTPException) as exc:
+        await _call(token=good, db_user=user, via_cookie=True, bearer_token="garbage.token.here")
+    assert exc.value.status_code == 401
