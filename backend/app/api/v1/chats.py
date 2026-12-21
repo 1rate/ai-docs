@@ -1,3 +1,4 @@
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -20,7 +21,7 @@ from app.models.user import User
 from app.schemas.chat import ChatCreate, ChatListResponse, ChatRead, ChatUpdate
 from app.schemas.message import MessageCreate, MessageListResponse
 from app.services.llm import LlmCompletionError
-from app.services.rag import answer_question
+from app.services.rag import stream_answer_events
 
 router = APIRouter(prefix="/chats", tags=["chats"])
 
@@ -194,104 +195,91 @@ async def create_message(
     # Kept local: after a rollback the ORM object may be expired.
     user_message_id = user_message.id
 
-    events: list[str] = []
-    try:
-        rag = await answer_question(db, chat_id=chat.id, question=content)
-
-        assistant = Message(
-            chat_id=chat.id,
-            role=MessageRole.assistant,
-            content=rag.answer,
-            parent_message_id=user_message_id,
-            variant_index=0,
-            model_name=rag.telemetry.model_name,
-            prompt_tokens=rag.telemetry.prompt_tokens,
-            completion_tokens=rag.telemetry.completion_tokens,
-            cost=rag.telemetry.cost,
-            cost_currency=rag.telemetry.cost_currency,
-            latency_ms=rag.telemetry.latency_ms,
-            langfuse_trace_id=rag.langfuse_trace_id,
-            raw_request=rag.raw_request,
-            raw_response=rag.raw_response,
-        )
-        db.add(assistant)
-        await db.flush()
-
-        for position, citation in enumerate(rag.citations):
-            db.add(
-                Citation(
-                    message_id=assistant.id,
-                    chunk_id=citation.chunk_id,
-                    document_id=citation.document_id,
-                    source_text=citation.source_text,
-                    relevance_score=citation.relevance_score,
-                    position=position,
-                )
-            )
-
-        chat.last_message_at = datetime.now(timezone.utc)
-        await db.commit()
-
-        # shortcut: the answer is fully generated and saved before the first token
-        # event, so the client waits for the whole LLM call; switch to real
-        # streaming (generate -> send -> save) when answers outgrow proxy timeouts.
-        chunk_size = 48
-        for start in range(0, len(rag.answer), chunk_size):
-            events.append(_sse("token", {"content": rag.answer[start : start + chunk_size]}))
-
-        for position, citation in enumerate(rag.citations):
-            events.append(
-                _sse(
-                    "citation",
-                    {
-                        "chunk_id": str(citation.chunk_id),
-                        "document_id": str(citation.document_id),
-                        "source_text": citation.source_text,
-                        "relevance_score": citation.relevance_score,
-                        "position": position,
-                        "page_number": citation.page_number,
-                        "section_number": citation.section_number,
-                        "section_title": citation.section_title,
-                    },
-                )
-            )
-
-        events.append(
-            _sse(
-                "done",
-                {
-                    "user_message_id": str(user_message_id),
-                    "message_id": str(assistant.id),
-                    "telemetry": rag.telemetry.model_dump(mode="json"),
-                },
-            )
-        )
-    except (LlmCompletionError, RuntimeError, ValueError) as exc:
-        await db.rollback()
-        events.append(
-            _sse(
-                "error",
-                {
-                    "detail": str(exc),
-                    "user_message_id": str(user_message_id),
-                },
-            )
-        )
-    except Exception as exc:
-        await db.rollback()
-        events.append(
-            _sse(
-                "error",
-                {
-                    "detail": f"Unexpected error: {exc.__class__.__name__}",
-                    "user_message_id": str(user_message_id),
-                },
-            )
-        )
-
     async def event_stream() -> AsyncIterator[str]:
-        for event in events:
-            yield event
+        citation_position = 0
+        try:
+            async for kind, data in stream_answer_events(db, chat_id=chat.id, question=content):
+                if kind == "token":
+                    yield _sse("token", {"content": data})
+                    continue
+                if kind == "citation":
+                    citation = data
+                    yield _sse(
+                        "citation",
+                        {
+                            "chunk_id": str(citation.chunk_id),
+                            "document_id": str(citation.document_id),
+                            "source_text": citation.source_text,
+                            "relevance_score": citation.relevance_score,
+                            "position": citation_position,
+                            "page_number": citation.page_number,
+                            "section_number": citation.section_number,
+                            "section_title": citation.section_title,
+                        },
+                    )
+                    citation_position += 1
+                    continue
+                if kind == "done":
+                    rag = data
+                    assistant = Message(
+                        chat_id=chat.id,
+                        role=MessageRole.assistant,
+                        content=rag.answer,
+                        parent_message_id=user_message_id,
+                        variant_index=0,
+                        model_name=rag.telemetry.model_name,
+                        prompt_tokens=rag.telemetry.prompt_tokens,
+                        completion_tokens=rag.telemetry.completion_tokens,
+                        cost=rag.telemetry.cost,
+                        cost_currency=rag.telemetry.cost_currency,
+                        latency_ms=rag.telemetry.latency_ms,
+                        langfuse_trace_id=rag.langfuse_trace_id,
+                        raw_request=rag.raw_request,
+                        raw_response=rag.raw_response,
+                    )
+                    db.add(assistant)
+                    await db.flush()
+
+                    for position, citation in enumerate(rag.citations):
+                        db.add(
+                            Citation(
+                                message_id=assistant.id,
+                                chunk_id=citation.chunk_id,
+                                document_id=citation.document_id,
+                                source_text=citation.source_text,
+                                relevance_score=citation.relevance_score,
+                                position=position,
+                            )
+                        )
+
+                    chat.last_message_at = datetime.now(timezone.utc)
+                    await db.commit()
+
+                    yield _sse(
+                        "done",
+                        {
+                            "user_message_id": str(user_message_id),
+                            "message_id": str(assistant.id),
+                            "telemetry": rag.telemetry.model_dump(mode="json"),
+                        },
+                    )
+        except asyncio.CancelledError:
+            # Client went away: keep the user message, save no partial assistant.
+            await db.rollback()
+            raise
+        except Exception as exc:
+            await db.rollback()
+            if isinstance(exc, (LlmCompletionError, RuntimeError, ValueError)):
+                detail = str(exc)
+            else:
+                detail = f"Unexpected error: {exc.__class__.__name__}"
+            yield _sse(
+                "error",
+                {
+                    "detail": detail,
+                    "user_message_id": str(user_message_id),
+                },
+            )
 
     return StreamingResponse(
         event_stream(),

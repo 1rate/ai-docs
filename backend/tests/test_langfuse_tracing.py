@@ -173,10 +173,13 @@ async def test_create_message_persists_langfuse_trace_id(monkeypatch) -> None:
     db = StatementSession({Chat: [chat], Message: []})
     monkeypatch.setattr(settings, "llm_api_key", "test-key")
 
-    async def fake_answer(db_, *, chat_id, question):
-        return _rag_result(langfuse_trace_id="trace-123")
+    async def fake_stream(db_, *, chat_id, question):
+        result = _rag_result(langfuse_trace_id="trace-123")
+        yield "token", result.answer
 
-    monkeypatch.setattr(chats, "answer_question", fake_answer)
+        yield "done", result
+
+    monkeypatch.setattr(chats, "stream_answer_events", fake_stream)
 
     response = await chats.create_message(
         chat.id, MessageCreate(content="Вопрос"), db=db, user=user

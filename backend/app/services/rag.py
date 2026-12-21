@@ -1,5 +1,8 @@
+import json
 import time
 import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from sqlalchemy import select
@@ -9,10 +12,22 @@ from app.core import tracing
 from app.core.config import settings
 from app.models.chat import Message
 from app.models.enums import MessageRole
-from app.schemas.message import LegalCitation, MessageTelemetry, RagCitation, RagResult
+from app.schemas.message import (
+    LegalAnswer,
+    LegalCitation,
+    MessageTelemetry,
+    RagCitation,
+    RagResult,
+)
 from app.services import qdrant_store
 from app.services.embeddings import embed_texts
-from app.services.llm import complete_legal_answer
+from app.services.llm import (
+    LlmCompletionError,
+    StreamDone,
+    complete_legal_answer,
+    stream_legal_answer,
+)
+from app.services.stream_json import extract_answer_deltas
 
 SYSTEM_PROMPT = """\
 Ты юридический ассистент. Отвечай только на основе переданного контекста \
@@ -105,36 +120,20 @@ def _to_rag_citations(
     return citations
 
 
-async def answer_question(
+@dataclass
+class PreparedAnswer:
+    retrieved: dict[uuid.UUID, dict]
+    user_prompt: str
+    started: float = field(default_factory=time.perf_counter)
+
+
+async def prepare_answer(
     db: AsyncSession,
     *,
     chat_id: uuid.UUID,
     question: str,
-) -> RagResult:
-    if not tracing.langfuse_enabled():
-        return await _answer_question_inner(db, chat_id=chat_id, question=question)
-    with tracing.get_langfuse().start_as_current_span(
-        name="rag-answer", input={"question": question}
-    ) as span:
-        result = await _answer_question_inner(db, chat_id=chat_id, question=question)
-        span.update(
-            output={
-                "answer": result.answer,
-                "chunk_ids": [str(c.chunk_id) for c in result.citations],
-            }
-        )
-        result.langfuse_trace_id = tracing.current_trace_id()
-        return result
-
-
-async def _answer_question_inner(
-    db: AsyncSession,
-    *,
-    chat_id: uuid.UUID,
-    question: str,
-) -> RagResult:
+) -> PreparedAnswer:
     started = time.perf_counter()
-
     history = await _load_history(
         db,
         chat_id=chat_id,
@@ -200,29 +199,159 @@ async def _answer_question_inner(
         f"Контекст из документов:\n{context_text}\n\n"
         f"Вопрос пользователя:\n{question}"
     )
+    return PreparedAnswer(
+        retrieved=retrieved,
+        user_prompt=user_prompt,
+        started=started,
+    )
+
+
+def finalize_citations(legal_answer: LegalAnswer, prepared: PreparedAnswer) -> list[RagCitation]:
+    return _to_rag_citations(legal_answer.citations, prepared.retrieved)
+
+
+def _telemetry(
+    *,
+    prepared: PreparedAnswer,
+    usage: Optional[dict[str, Any]],
+    model_name: Optional[str],
+    cost: Any,
+    cost_currency: Optional[str],
+) -> MessageTelemetry:
+    prompt_tokens = usage.get("prompt_tokens") if usage else None
+    completion_tokens = usage.get("completion_tokens") if usage else None
+    return MessageTelemetry(
+        model_name=model_name or settings.llm_model,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        latency_ms=int((time.perf_counter() - prepared.started) * 1000),
+        cost=cost,
+        cost_currency=cost_currency,
+    )
+
+
+def _update_span(span, result: RagResult) -> None:
+    span.update(
+        output={
+            "answer": result.answer,
+            "chunk_ids": [str(c.chunk_id) for c in result.citations],
+        }
+    )
+
+
+async def answer_question(
+    db: AsyncSession,
+    *,
+    chat_id: uuid.UUID,
+    question: str,
+) -> RagResult:
+    if not tracing.langfuse_enabled():
+        return await _answer_question_inner(db, chat_id=chat_id, question=question)
+    with tracing.get_langfuse().start_as_current_span(
+        name="rag-answer", input={"question": question}
+    ) as span:
+        result = await _answer_question_inner(db, chat_id=chat_id, question=question)
+        _update_span(span, result)
+        result.langfuse_trace_id = tracing.current_trace_id()
+        return result
+
+
+async def _answer_question_inner(
+    db: AsyncSession,
+    *,
+    chat_id: uuid.UUID,
+    question: str,
+) -> RagResult:
+    prepared = await prepare_answer(db, chat_id=chat_id, question=question)
 
     completion = await complete_legal_answer(
         system_prompt=SYSTEM_PROMPT,
-        user_prompt=user_prompt,
+        user_prompt=prepared.user_prompt,
     )
-
-    citations = _to_rag_citations(completion.answer.citations, retrieved)
-    latency_ms = int((time.perf_counter() - started) * 1000)
-    usage = completion.usage
-    prompt_tokens = usage.get("prompt_tokens") if usage else None
-    completion_tokens = usage.get("completion_tokens") if usage else None
-
+    citations = finalize_citations(completion.answer, prepared)
     return RagResult(
         answer=completion.answer.answer.strip(),
         citations=citations,
-        telemetry=MessageTelemetry(
-            model_name=completion.model_name or settings.llm_model,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            latency_ms=latency_ms,
+        telemetry=_telemetry(
+            prepared=prepared,
+            usage=completion.usage,
+            model_name=completion.model_name,
             cost=completion.cost,
             cost_currency=completion.cost_currency,
         ),
         raw_request=completion.raw_request,
         raw_response=completion.raw_response,
     )
+
+
+async def stream_answer_events(
+    db: AsyncSession,
+    *,
+    chat_id: uuid.UUID,
+    question: str,
+) -> AsyncIterator[tuple[str, Any]]:
+    """Yield ("token", str), then ("citation", RagCitation), then ("done", RagResult)."""
+    if not tracing.langfuse_enabled():
+        async for event in _stream_answer_inner(db, chat_id=chat_id, question=question):
+            yield event
+        return
+    with tracing.get_langfuse().start_as_current_span(
+        name="rag-answer", input={"question": question}
+    ) as span:
+        async for event in _stream_answer_inner(db, chat_id=chat_id, question=question):
+            if event[0] == "done":
+                _update_span(span, event[1])
+                event[1].langfuse_trace_id = tracing.current_trace_id()
+            yield event
+
+
+async def _stream_answer_inner(
+    db: AsyncSession,
+    *,
+    chat_id: uuid.UUID,
+    question: str,
+) -> AsyncIterator[tuple[str, Any]]:
+    prepared = await prepare_answer(db, chat_id=chat_id, question=question)
+
+    buffer = ""
+    state: dict[str, Any] = {}
+    done: Optional[StreamDone] = None
+    async for item in stream_legal_answer(
+        system_prompt=SYSTEM_PROMPT,
+        user_prompt=prepared.user_prompt,
+    ):
+        if isinstance(item, StreamDone):
+            done = item
+            continue
+        buffer += item.content
+        for delta in extract_answer_deltas(buffer, state):
+            yield "token", delta
+
+    assert done is not None, "stream_legal_answer ended without StreamDone"
+    raw_content = buffer
+    try:
+        legal_answer = LegalAnswer.model_validate_json(raw_content)
+    except Exception:
+        try:
+            legal_answer = LegalAnswer.model_validate(json.loads(raw_content))
+        except Exception as exc:
+            raise LlmCompletionError("LLM returned invalid LegalAnswer JSON") from exc
+
+    citations = finalize_citations(legal_answer, prepared)
+    for citation in citations:
+        yield "citation", citation
+
+    result = RagResult(
+        answer=legal_answer.answer.strip(),
+        citations=citations,
+        telemetry=_telemetry(
+            prepared=prepared,
+            usage=done.usage,
+            model_name=done.model_name,
+            cost=done.cost,
+            cost_currency=done.cost_currency,
+        ),
+        raw_request=done.raw_request,
+        raw_response={"content": raw_content},
+    )
+    yield "done", result
