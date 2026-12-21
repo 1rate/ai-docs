@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import tracing
@@ -57,13 +57,23 @@ async def _load_history(
     *,
     chat_id: uuid.UUID,
     limit: int,
+    exclude_parent_message_id: Optional[uuid.UUID] = None,
 ) -> list[Message]:
-    result = await db.execute(
+    query = (
         select(Message)
         .where(Message.chat_id == chat_id)
         .order_by(Message.created_at.desc())
         .limit(limit)
     )
+    if exclude_parent_message_id is not None:
+        # parent_message_id != NULL drops every assistant row, so only filter when asked.
+        query = query.where(
+            or_(
+                Message.parent_message_id.is_(None),
+                Message.parent_message_id != exclude_parent_message_id,
+            )
+        )
+    result = await db.execute(query)
     messages = list(result.scalars().all())
     messages.reverse()
     return messages
@@ -132,12 +142,14 @@ async def prepare_answer(
     *,
     chat_id: uuid.UUID,
     question: str,
+    exclude_parent_message_id: Optional[uuid.UUID] = None,
 ) -> PreparedAnswer:
     started = time.perf_counter()
     history = await _load_history(
         db,
         chat_id=chat_id,
         limit=settings.chat_history_limit,
+        exclude_parent_message_id=exclude_parent_message_id,
     )
     if history and history[-1].role == MessageRole.user and history[-1].content == question:
         history = history[:-1]
@@ -289,16 +301,27 @@ async def stream_answer_events(
     *,
     chat_id: uuid.UUID,
     question: str,
+    exclude_parent_message_id: Optional[uuid.UUID] = None,
 ) -> AsyncIterator[tuple[str, Any]]:
     """Yield ("token", str), then ("citation", RagCitation), then ("done", RagResult)."""
     if not tracing.langfuse_enabled():
-        async for event in _stream_answer_inner(db, chat_id=chat_id, question=question):
+        async for event in _stream_answer_inner(
+            db,
+            chat_id=chat_id,
+            question=question,
+            exclude_parent_message_id=exclude_parent_message_id,
+        ):
             yield event
         return
     with tracing.get_langfuse().start_as_current_span(
         name="rag-answer", input={"question": question}
     ) as span:
-        async for event in _stream_answer_inner(db, chat_id=chat_id, question=question):
+        async for event in _stream_answer_inner(
+            db,
+            chat_id=chat_id,
+            question=question,
+            exclude_parent_message_id=exclude_parent_message_id,
+        ):
             if event[0] == "done":
                 _update_span(span, event[1])
                 event[1].langfuse_trace_id = tracing.current_trace_id()
@@ -310,8 +333,14 @@ async def _stream_answer_inner(
     *,
     chat_id: uuid.UUID,
     question: str,
+    exclude_parent_message_id: Optional[uuid.UUID] = None,
 ) -> AsyncIterator[tuple[str, Any]]:
-    prepared = await prepare_answer(db, chat_id=chat_id, question=question)
+    prepared = await prepare_answer(
+        db,
+        chat_id=chat_id,
+        question=question,
+        exclude_parent_message_id=exclude_parent_message_id,
+    )
 
     buffer = ""
     state: dict[str, Any] = {}

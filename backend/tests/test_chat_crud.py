@@ -198,7 +198,7 @@ async def _consume(response) -> list[tuple[str, dict]]:
 
 
 def _patch_stream(monkeypatch, result):
-    async def fake_stream(db_, *, chat_id, question):
+    async def fake_stream(db_, *, chat_id, question, exclude_parent_message_id=None):
         for part in ("Ответ ", "по документам"):
             yield "token", part
         for citation in result.citations:
@@ -209,7 +209,7 @@ def _patch_stream(monkeypatch, result):
 
 
 def _patch_stream_error(monkeypatch, error):
-    async def fake_stream(db_, *, chat_id, question):
+    async def fake_stream(db_, *, chat_id, question, exclude_parent_message_id=None):
         raise error
         yield  # pragma: no cover
 

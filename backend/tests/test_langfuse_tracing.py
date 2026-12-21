@@ -75,7 +75,7 @@ async def test_answer_question_without_langfuse_keys_returns_no_trace_id(monkeyp
     monkeypatch.setattr(settings, "langfuse_secret_key", "")
     tracing.get_langfuse.cache_clear()
 
-    async def fake_inner(db, *, chat_id, question):
+    async def fake_inner(db, *, chat_id, question, exclude_parent_message_id=None):
         return _rag_result()
 
     monkeypatch.setattr(rag, "_answer_question_inner", fake_inner)
@@ -101,7 +101,7 @@ async def test_answer_question_records_span_and_trace_id(monkeypatch) -> None:
         source_text="fragment",
     )
 
-    async def fake_inner(db, *, chat_id, question):
+    async def fake_inner(db, *, chat_id, question, exclude_parent_message_id=None):
         return _rag_result(answer="ответ", citations=[citation])
 
     monkeypatch.setattr(rag, "_answer_question_inner", fake_inner)
@@ -173,7 +173,7 @@ async def test_create_message_persists_langfuse_trace_id(monkeypatch) -> None:
     db = StatementSession({Chat: [chat], Message: []})
     monkeypatch.setattr(settings, "llm_api_key", "test-key")
 
-    async def fake_stream(db_, *, chat_id, question):
+    async def fake_stream(db_, *, chat_id, question, exclude_parent_message_id=None):
         result = _rag_result(langfuse_trace_id="trace-123")
         yield "token", result.answer
 
