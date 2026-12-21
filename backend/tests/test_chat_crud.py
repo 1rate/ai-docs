@@ -232,6 +232,7 @@ def _rag_result():
         ),
         raw_request={"model": "gpt-test"},
         raw_response={"id": "resp-1"},
+        langfuse_trace_id=None,
     )
 
 
@@ -276,6 +277,7 @@ async def test_create_message_success_persists_and_streams_in_order(monkeypatch)
     )
     assert assistant.raw_request == {"model": "gpt-test"}
     assert assistant.raw_response == {"id": "resp-1"}
+    assert assistant.langfuse_trace_id is None
     citations = [o for o in db.added if isinstance(o, Citation)]
     assert [c.position for c in citations] == [0]
     assert citations[0].message_id == assistant.id

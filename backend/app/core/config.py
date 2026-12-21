@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     rag_top_k: int = 5
     chat_history_limit: int = 10
 
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "http://localhost:3001"
+
     jwt_secret_key: str = DEFAULT_JWT_SECRET
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 15
