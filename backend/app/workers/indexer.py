@@ -13,6 +13,7 @@ from app.db.session import AsyncSessionLocal, engine
 from app.models.document import Document
 from app.models.document_index_status import DocumentIndexStatus
 from app.models.enums import DocumentStatus
+from app.services.cache import bump_index_version
 from app.services.indexing import get_document_or_none, index_document
 
 logger = logging.getLogger("indexer")
@@ -138,6 +139,7 @@ async def _index_and_mark(db: AsyncSession, document: Document, doc_uuid: uuid.U
         document.status = DocumentStatus.ready
         document.error_message = None
         await db.commit()
+        await bump_index_version()
         logger.info(
             "Document %s ready, chunks=%s, %.1fs",
             document.id,

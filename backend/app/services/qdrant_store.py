@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import json
 from functools import lru_cache
 from typing import Any, Optional
 from uuid import UUID
@@ -6,6 +8,7 @@ from uuid import UUID
 from qdrant_client import AsyncQdrantClient, models
 
 from app.core.config import settings
+from app.services import cache
 from app.services.sparse_embeddings import embed_sparse_query
 
 
@@ -161,6 +164,22 @@ async def delete_points(point_ids: list[UUID]) -> None:
     )
 
 
+async def _search_cache_key(query_text: str, limit: int, document_id: Optional[UUID]) -> str:
+    query_digest = hashlib.sha256(query_text.encode("utf-8")).hexdigest()
+    filter_digest = hashlib.sha256(
+        json.dumps(
+            {"document_id": str(document_id) if document_id else None}, sort_keys=True
+        ).encode("utf-8")
+    ).hexdigest()
+    embedding_base = settings.embedding_api_base or settings.llm_api_base
+    return (
+        "cache:search:"
+        f"{settings.qdrant_collection}:{settings.embedding_model}:{embedding_base}:"
+        f"{settings.sparse_model}:{settings.sparse_language}:"
+        f"{await cache.get_index_version()}:{query_digest}:{limit}:{filter_digest}"
+    )
+
+
 async def search_similar(
     query_text: str,
     query_embedding: list[float],
@@ -168,6 +187,21 @@ async def search_similar(
     limit: int = 5,
     document_id: Optional[UUID] = None,
 ) -> list[models.ScoredPoint]:
+    cache_key = None
+    if settings.cache_enabled:
+        cache_key = await _search_cache_key(query_text, limit, document_id)
+        cached = await cache.cache_get_json(cache_key)
+        if isinstance(cached, list):
+            return [
+                models.ScoredPoint(
+                    id=item["id"],
+                    version=0,
+                    score=item["score"],
+                    payload=item["payload"],
+                    vector=None,
+                )
+                for item in cached
+            ]
     await _ensure_collection_once()
     must = [
         models.FieldCondition(
@@ -207,7 +241,17 @@ async def search_similar(
         limit=limit,
         with_payload=True,
     )
-    return list(result.points)
+    points = list(result.points)
+    if cache_key is not None:
+        await cache.cache_set_json(
+            cache_key,
+            [
+                {"id": str(point.id), "score": point.score, "payload": point.payload}
+                for point in points
+            ],
+            settings.cache_search_ttl_seconds,
+        )
+    return points
 
 
 async def ping() -> None:

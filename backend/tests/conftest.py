@@ -285,3 +285,25 @@ class StatementSession:
 
     async def __aexit__(self, *_exc):
         return False
+
+
+async def _clear_cache() -> None:
+    from app.core.redis import get_redis
+
+    try:
+        client = get_redis()
+        keys = await client.keys("cache:*")
+        if keys:
+            await client.delete(*keys)
+    except Exception:
+        # Tests without a Redis still must run; cache simply stays empty.
+        pass
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _flush_cache_between_tests():
+    # A leftover cache key from one test would silently answer requests in
+    # another, because app code reads the real Redis configured by REDIS_URL.
+    await _clear_cache()
+    yield
+    await _clear_cache()

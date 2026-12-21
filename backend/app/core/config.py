@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     rag_top_k: int = 5
     chat_history_limit: int = 10
 
+    cache_enabled: bool = True
+    cache_embedding_ttl_seconds: int = 86400
+    cache_search_ttl_seconds: int = 300
+
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_host: str = "http://localhost:3001"
