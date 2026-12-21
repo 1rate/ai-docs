@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +9,7 @@ from app.models.chat import Message
 from app.models.enums import MessageRole
 from app.schemas.message import LegalAnswer, LegalCitation
 from app.services import rag
+from app.services.llm import LlmCompletion
 
 from tests.conftest import StatementSession
 
@@ -42,12 +44,27 @@ def captured(monkeypatch):
     return state
 
 
-def _patch_llm(monkeypatch, state, answer: LegalAnswer):
+def _patch_llm(
+    monkeypatch,
+    state,
+    answer: LegalAnswer,
+    *,
+    model_name="gpt-test",
+    cost=None,
+    cost_currency=None,
+):
     async def fake_complete(*, system_prompt, user_prompt):
         state["prompt"] = user_prompt
         state["system"] = system_prompt
-        usage = {"prompt_tokens": 5, "completion_tokens": 3}
-        return answer, {"req": 1}, {"resp": 2}, usage
+        return LlmCompletion(
+            answer=answer,
+            raw_request={"req": 1},
+            raw_response={"resp": 2},
+            usage={"prompt_tokens": 5, "completion_tokens": 3},
+            model_name=model_name,
+            cost=cost,
+            cost_currency=cost_currency,
+        )
 
     monkeypatch.setattr(rag, "complete_legal_answer", fake_complete)
 
@@ -188,3 +205,57 @@ async def test_answer_question_citation_fallbacks_come_from_retrieved(
     # telemetry/raw pass through from the LLM call
     assert result.telemetry.prompt_tokens == 5
     assert result.raw_response == {"resp": 2}
+
+
+@pytest.mark.asyncio
+async def test_answer_question_telemetry_uses_completion_model_and_cost(
+    monkeypatch, captured
+) -> None:
+    chat_id = uuid.uuid4()
+    db = StatementSession({Message: []})
+
+    async def fake_search(query_text, embedding, *, limit):
+        return []
+
+    monkeypatch.setattr(rag.qdrant_store, "search_similar", fake_search)
+    _patch_llm(
+        monkeypatch,
+        captured,
+        LegalAnswer(answer="ok", citations=[]),
+        model_name="actual-deployment-model",
+        cost=Decimal("0.000214"),
+        cost_currency="USD",
+    )
+
+    result = await rag.answer_question(db, chat_id=chat_id, question="q")
+
+    assert result.telemetry.model_name == "actual-deployment-model"
+    assert result.telemetry.cost == Decimal("0.000214")
+    assert result.telemetry.cost_currency == "USD"
+
+
+@pytest.mark.asyncio
+async def test_answer_question_telemetry_falls_back_to_configured_model(
+    monkeypatch, captured
+) -> None:
+    chat_id = uuid.uuid4()
+    db = StatementSession({Message: []})
+
+    async def fake_search(query_text, embedding, *, limit):
+        return []
+
+    monkeypatch.setattr(rag.qdrant_store, "search_similar", fake_search)
+    _patch_llm(
+        monkeypatch,
+        captured,
+        LegalAnswer(answer="ok", citations=[]),
+        model_name=None,
+        cost=None,
+        cost_currency=None,
+    )
+
+    result = await rag.answer_question(db, chat_id=chat_id, question="q")
+
+    assert result.telemetry.model_name == settings.llm_model
+    assert result.telemetry.cost is None
+    assert result.telemetry.cost_currency is None

@@ -381,7 +381,7 @@ async def test_upsert_chunks_success_point_id_equals_chunk_id(monkeypatch) -> No
     assert all("doc_number" not in p.payload for p in client.points)
 
 
-def _embed_client(monkeypatch, *, data=None, fail_status=False, key="test-key"):
+def _embed_client(monkeypatch, *, data=None, fail_status=False, key="test-key", captured=None):
     class FakeResponse:
         def raise_for_status(self) -> None:
             if fail_status:
@@ -400,10 +400,15 @@ def _embed_client(monkeypatch, *, data=None, fail_status=False, key="test-key"):
         async def __aexit__(self, *_exc) -> bool:
             return False
 
-        async def post(self, *_args, **_kwargs):
+        async def post(self, url, **kwargs):
+            if captured is not None:
+                captured["url"] = url
+                captured["headers"] = kwargs.get("headers", {})
             return FakeResponse()
 
     monkeypatch.setattr(embeddings.settings, "llm_api_key", key)
+    monkeypatch.setattr(embeddings.settings, "embedding_api_base", "")
+    monkeypatch.setattr(embeddings.settings, "embedding_api_key", "")
     monkeypatch.setattr(embeddings, "httpx", SimpleNamespace(AsyncClient=FakeClient))
 
 
@@ -446,6 +451,42 @@ async def test_embed_texts_orders_vectors_by_index(monkeypatch) -> None:
         ],
     )
     assert await embeddings.embed_texts(["one", "two"]) == [[0.1], [0.2]]
+
+
+@pytest.mark.asyncio
+async def test_embed_texts_uses_embedding_override_when_set(monkeypatch) -> None:
+    captured: dict = {}
+    _embed_client(
+        monkeypatch,
+        data=[{"index": 0, "embedding": [0.1]}],
+        key="chat-key",
+        captured=captured,
+    )
+    monkeypatch.setattr(embeddings.settings, "llm_api_base", "http://chat-llm/v1")
+    monkeypatch.setattr(embeddings.settings, "embedding_api_base", "http://embed-llm/v1")
+    monkeypatch.setattr(embeddings.settings, "embedding_api_key", "embed-key")
+
+    await embeddings.embed_texts(["one"])
+
+    assert captured["url"] == "http://embed-llm/v1/embeddings"
+    assert captured["headers"]["Authorization"] == "Bearer embed-key"
+
+
+@pytest.mark.asyncio
+async def test_embed_texts_falls_back_to_llm_settings(monkeypatch) -> None:
+    captured: dict = {}
+    _embed_client(
+        monkeypatch,
+        data=[{"index": 0, "embedding": [0.1]}],
+        key="chat-key",
+        captured=captured,
+    )
+    monkeypatch.setattr(embeddings.settings, "llm_api_base", "http://chat-llm/v1")
+
+    await embeddings.embed_texts(["one"])
+
+    assert captured["url"] == "http://chat-llm/v1/embeddings"
+    assert captured["headers"]["Authorization"] == "Bearer chat-key"
 
 
 @pytest.mark.asyncio

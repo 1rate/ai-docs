@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
     llm_timeout_seconds: float = 75.0
+    embedding_api_base: str = ""
+    embedding_api_key: str = ""
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
     sparse_model: str = "Qdrant/bm25"

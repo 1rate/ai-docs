@@ -6,12 +6,14 @@ from app.core.config import settings
 async def embed_texts(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
-    if not settings.llm_api_key:
+    api_key = settings.embedding_api_key or settings.llm_api_key
+    if not api_key:
         raise RuntimeError("LLM_API_KEY is not configured")
 
-    url = settings.llm_api_base.rstrip("/") + "/embeddings"
+    api_base = settings.embedding_api_base or settings.llm_api_base
+    url = api_base.rstrip("/") + "/embeddings"
     headers = {
-        "Authorization": f"Bearer {settings.llm_api_key}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
 

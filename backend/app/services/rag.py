@@ -201,27 +201,28 @@ async def _answer_question_inner(
         f"Вопрос пользователя:\n{question}"
     )
 
-    legal_answer, raw_request, raw_response, usage = await complete_legal_answer(
+    completion = await complete_legal_answer(
         system_prompt=SYSTEM_PROMPT,
         user_prompt=user_prompt,
     )
 
-    citations = _to_rag_citations(legal_answer.citations, retrieved)
+    citations = _to_rag_citations(completion.answer.citations, retrieved)
     latency_ms = int((time.perf_counter() - started) * 1000)
+    usage = completion.usage
     prompt_tokens = usage.get("prompt_tokens") if usage else None
     completion_tokens = usage.get("completion_tokens") if usage else None
 
     return RagResult(
-        answer=legal_answer.answer.strip(),
+        answer=completion.answer.answer.strip(),
         citations=citations,
         telemetry=MessageTelemetry(
-            model_name=settings.llm_model,
+            model_name=completion.model_name or settings.llm_model,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             latency_ms=latency_ms,
-            cost=None,
-            cost_currency="USD",
+            cost=completion.cost,
+            cost_currency=completion.cost_currency,
         ),
-        raw_request=raw_request,
-        raw_response=raw_response,
+        raw_request=completion.raw_request,
+        raw_response=completion.raw_response,
     )

@@ -1,4 +1,6 @@
 import json
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 import httpx
@@ -11,11 +13,35 @@ class LlmCompletionError(RuntimeError):
     pass
 
 
-async def complete_legal_answer(
-    *,
-    system_prompt: str,
-    user_prompt: str,
-) -> tuple[LegalAnswer, dict[str, Any], dict[str, Any], Optional[dict[str, Any]]]:
+@dataclass
+class LlmCompletion:
+    answer: LegalAnswer
+    raw_request: dict[str, Any]
+    raw_response: dict[str, Any]
+    usage: Optional[dict[str, Any]]
+    model_name: Optional[str]
+    cost: Optional[Decimal]
+    cost_currency: Optional[str]
+
+
+# messages.cost is Numeric(12, 6)
+MAX_COST = Decimal("999999.999999")
+
+
+def _parse_cost(headers) -> tuple[Optional[Decimal], Optional[str]]:
+    raw = headers.get("x-litellm-response-cost")
+    if raw is None:
+        return None, None
+    try:
+        cost = Decimal(raw)
+    except InvalidOperation:
+        return None, None
+    if not cost.is_finite() or cost < 0 or cost > MAX_COST:
+        return None, None
+    return cost, "USD"
+
+
+async def complete_legal_answer(*, system_prompt: str, user_prompt: str) -> LlmCompletion:
     if not settings.llm_api_key:
         raise LlmCompletionError("LLM_API_KEY is not configured")
 
@@ -57,4 +83,16 @@ async def complete_legal_answer(
             raise LlmCompletionError("LLM returned invalid LegalAnswer JSON") from exc
 
     usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else None
-    return answer, request_body, payload, usage
+    cost, cost_currency = _parse_cost(response.headers)
+    # LiteLLM restamps payload["model"] to the requested alias; the model id
+    # header names the deployment that actually answered.
+    model_name = response.headers.get("x-litellm-model-id") or payload.get("model")
+    return LlmCompletion(
+        answer=answer,
+        raw_request=request_body,
+        raw_response=payload,
+        usage=usage,
+        model_name=model_name,
+        cost=cost,
+        cost_currency=cost_currency,
+    )
