@@ -1,6 +1,7 @@
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -209,7 +210,7 @@ async def test_create_message_whitespace_is_400_before_llm(monkeypatch) -> None:
     assert db.added == []
 
 
-def _rag_result():
+def _rag_result(*, cost=None, cost_currency=None):
     chunk_id = uuid.uuid4()
     document_id = uuid.uuid4()
     return SimpleNamespace(
@@ -227,8 +228,8 @@ def _rag_result():
             prompt_tokens=11,
             completion_tokens=7,
             latency_ms=42,
-            cost=None,
-            cost_currency="USD",
+            cost=cost,
+            cost_currency=cost_currency,
         ),
         raw_request={"model": "gpt-test"},
         raw_response={"id": "resp-1"},
@@ -287,6 +288,60 @@ async def test_create_message_success_persists_and_streams_in_order(monkeypatch)
     assert done["user_message_id"] == str(user_message.id)
     assert done["message_id"] == str(assistant.id)
     assert done["telemetry"]["prompt_tokens"] == 11
+
+
+@pytest.mark.asyncio
+async def test_create_message_persists_cost_and_currency(monkeypatch) -> None:
+    user = _user()
+    chat = _chat(user.id, title=None, last_message_at=None)
+    db = StatementSession({Chat: [chat], Message: []})
+    monkeypatch.setattr(settings, "llm_api_key", "test-key")
+
+    async def fake_answer(db_, *, chat_id, question):
+        return _rag_result(cost=Decimal("0.000214"), cost_currency="USD")
+
+    monkeypatch.setattr(chats, "answer_question", fake_answer)
+
+    response = await chats.create_message(
+        chat.id, MessageCreate(content="Вопрос"), db=db, user=user
+    )
+    events = await _consume(response)
+
+    (assistant,) = [
+        o for o in db.added if isinstance(o, Message) and o.role == MessageRole.assistant
+    ]
+    assert assistant.cost == Decimal("0.000214")
+    assert assistant.cost_currency == "USD"
+    done = events[-1][1]
+    assert done["telemetry"]["cost"] == "0.000214"
+    assert done["telemetry"]["cost_currency"] == "USD"
+
+
+@pytest.mark.asyncio
+async def test_create_message_without_cost_saves_no_currency(monkeypatch) -> None:
+    user = _user()
+    chat = _chat(user.id, title=None, last_message_at=None)
+    db = StatementSession({Chat: [chat], Message: []})
+    monkeypatch.setattr(settings, "llm_api_key", "test-key")
+
+    async def fake_answer(db_, *, chat_id, question):
+        return _rag_result()
+
+    monkeypatch.setattr(chats, "answer_question", fake_answer)
+
+    response = await chats.create_message(
+        chat.id, MessageCreate(content="Вопрос"), db=db, user=user
+    )
+    events = await _consume(response)
+
+    (assistant,) = [
+        o for o in db.added if isinstance(o, Message) and o.role == MessageRole.assistant
+    ]
+    assert assistant.cost is None
+    assert assistant.cost_currency is None
+    done = events[-1][1]
+    assert done["telemetry"]["cost"] is None
+    assert done["telemetry"]["cost_currency"] is None
 
 
 @pytest.mark.asyncio

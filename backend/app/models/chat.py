@@ -103,11 +103,7 @@ class Message(Base):
     prompt_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     completion_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     cost: Mapped[Optional[Decimal]] = mapped_column(Numeric(12, 6), nullable=True)
-    cost_currency: Mapped[Optional[str]] = mapped_column(
-        String(10),
-        default="USD",
-        nullable=True,
-    )
+    cost_currency: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     latency_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     langfuse_trace_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
 
