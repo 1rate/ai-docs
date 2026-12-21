@@ -3,7 +3,7 @@ from typing import Callable
 from fastapi import HTTPException, Request, status
 
 from app.core.config import settings
-from app.services.queue import get_redis
+from app.core.redis import get_redis
 
 
 def client_ip(request: Request) -> str:

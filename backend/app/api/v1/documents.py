@@ -23,7 +23,7 @@ from app.schemas.document import (
     DocumentUploadResponse,
 )
 from app.services import minio_storage, qdrant_store
-from app.services.queue import enqueue_document_indexing
+from app.workers.celery_app import process_document_task
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -118,9 +118,9 @@ async def upload_document(
     await db.refresh(document)
 
     try:
-        await enqueue_document_indexing(str(document.id))
+        process_document_task.delay(str(document.id))
     except Exception:
-        # The document stays pending; the worker requeues it on its next start.
+        # The document stays pending; the beat requeue task picks it up later.
         logger.warning("Failed to enqueue document %s for indexing", document.id, exc_info=True)
 
     return DocumentUploadResponse(id=document.id, status=document.status)

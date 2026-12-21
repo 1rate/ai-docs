@@ -4,10 +4,10 @@ from fastapi import APIRouter
 from sqlalchemy import text
 
 from app.core.config import settings
+from app.core.redis import get_redis
 from app.db.session import AsyncSessionLocal
 from app.schemas.health import HealthResponse
 from app.services import minio_storage, qdrant_store
-from app.services.queue import get_redis
 
 router = APIRouter(tags=["health"])
 
