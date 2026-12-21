@@ -197,6 +197,25 @@ async def _consume(response) -> list[tuple[str, dict]]:
     return events
 
 
+def _patch_stream(monkeypatch, result):
+    async def fake_stream(db_, *, chat_id, question):
+        for part in ("Ответ ", "по документам"):
+            yield "token", part
+        for citation in result.citations:
+            yield "citation", citation
+        yield "done", result
+
+    monkeypatch.setattr(chats, "stream_answer_events", fake_stream)
+
+
+def _patch_stream_error(monkeypatch, error):
+    async def fake_stream(db_, *, chat_id, question):
+        raise error
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(chats, "stream_answer_events", fake_stream)
+
+
 @pytest.mark.asyncio
 async def test_create_message_whitespace_is_400_before_llm(monkeypatch) -> None:
     user = _user()
@@ -247,10 +266,7 @@ async def test_create_message_success_persists_and_streams_in_order(monkeypatch)
     db = StatementSession({Chat: [chat], Message: []})
     monkeypatch.setattr(settings, "llm_api_key", "test-key")
 
-    async def fake_answer(db_, *, chat_id, question):
-        return _rag_result()
-
-    monkeypatch.setattr(chats, "answer_question", fake_answer)
+    _patch_stream(monkeypatch, _rag_result())
 
     response = await chats.create_message(
         chat.id, MessageCreate(content="  Вопрос про аренду  "), db=db, user=user
@@ -303,10 +319,7 @@ async def test_create_message_persists_cost_and_currency(monkeypatch) -> None:
     db = StatementSession({Chat: [chat], Message: []})
     monkeypatch.setattr(settings, "llm_api_key", "test-key")
 
-    async def fake_answer(db_, *, chat_id, question):
-        return _rag_result(cost=Decimal("0.000214"), cost_currency="USD")
-
-    monkeypatch.setattr(chats, "answer_question", fake_answer)
+    _patch_stream(monkeypatch, _rag_result(cost=Decimal("0.000214"), cost_currency="USD"))
 
     response = await chats.create_message(
         chat.id, MessageCreate(content="Вопрос"), db=db, user=user
@@ -330,10 +343,7 @@ async def test_create_message_without_cost_saves_no_currency(monkeypatch) -> Non
     db = StatementSession({Chat: [chat], Message: []})
     monkeypatch.setattr(settings, "llm_api_key", "test-key")
 
-    async def fake_answer(db_, *, chat_id, question):
-        return _rag_result()
-
-    monkeypatch.setattr(chats, "answer_question", fake_answer)
+    _patch_stream(monkeypatch, _rag_result())
 
     response = await chats.create_message(
         chat.id, MessageCreate(content="Вопрос"), db=db, user=user
@@ -357,10 +367,7 @@ async def test_create_message_llm_error_saves_user_message_no_assistant(monkeypa
     db = StatementSession({Chat: [chat], Message: []})
     monkeypatch.setattr(settings, "llm_api_key", "test-key")
 
-    async def failing_answer(db_, *, chat_id, question):
-        raise LlmCompletionError("LLM request failed: HTTP 500")
-
-    monkeypatch.setattr(chats, "answer_question", failing_answer)
+    _patch_stream_error(monkeypatch, LlmCompletionError("LLM request failed: HTTP 500"))
 
     response = await chats.create_message(
         chat.id, MessageCreate(content="Вопрос"), db=db, user=user
