@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, Text, func
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, Text, func, inspect
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -47,3 +47,24 @@ class Citation(Base):
     message = relationship("Message", back_populates="citations")
     chunk = relationship("DocumentChunk", back_populates="citations")
     document = relationship("Document", back_populates="citations")
+
+    # Location lives on the chunk; None instead of a lazy load when the chunk
+    # is gone or was not eager-loaded (a lazy load in async context raises).
+    @property
+    def page_number(self) -> Optional[int]:
+        return _chunk_field(self, "page_number")
+
+    @property
+    def section_number(self) -> Optional[str]:
+        return _chunk_field(self, "section_number")
+
+    @property
+    def section_title(self) -> Optional[str]:
+        return _chunk_field(self, "section_title")
+
+
+def _chunk_field(citation: Citation, field: str) -> Optional[object]:
+    if "chunk" in inspect(citation).unloaded:
+        return None
+    chunk = citation.chunk
+    return getattr(chunk, field) if chunk is not None else None

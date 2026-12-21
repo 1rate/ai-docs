@@ -221,6 +221,9 @@ def _rag_result(*, cost=None, cost_currency=None):
                 document_id=document_id,
                 source_text="фрагмент",
                 relevance_score=0.9,
+                page_number=2,
+                section_number="12",
+                section_title="Оплата труда",
             )
         ],
         telemetry=MessageTelemetry(
@@ -283,6 +286,9 @@ async def test_create_message_success_persists_and_streams_in_order(monkeypatch)
     assert [c.position for c in citations] == [0]
     assert citations[0].message_id == assistant.id
     assert str(citations[0].chunk_id) == events[-2][1]["chunk_id"]
+    assert events[-2][1]["page_number"] == 2
+    assert events[-2][1]["section_number"] == "12"
+    assert events[-2][1]["section_title"] == "Оплата труда"
 
     done = events[-1][1]
     assert done["user_message_id"] == str(user_message.id)

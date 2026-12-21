@@ -22,6 +22,9 @@ class CitationRead(BaseModel):
     relevance_score: Optional[float] = None
     position: int
     created_at: datetime
+    page_number: Optional[int] = None
+    section_number: Optional[str] = None
+    section_title: Optional[str] = None
 
 
 class MessageRead(BaseModel):

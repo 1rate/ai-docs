@@ -143,7 +143,7 @@ async def list_messages(
     result = await db.execute(
         select(Message)
         .where(Message.chat_id == chat_id)
-        .options(selectinload(Message.citations))
+        .options(selectinload(Message.citations).selectinload(Citation.chunk))
         .order_by(Message.created_at.desc(), Message.id.desc())
         .offset((page - 1) * page_size)
         .limit(page_size)
@@ -249,6 +249,9 @@ async def create_message(
                         "source_text": citation.source_text,
                         "relevance_score": citation.relevance_score,
                         "position": position,
+                        "page_number": citation.page_number,
+                        "section_number": citation.section_number,
+                        "section_title": citation.section_title,
                     },
                 )
             )
