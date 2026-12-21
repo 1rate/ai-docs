@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Optional
 
 from sqlalchemy import (
     Boolean,
@@ -51,6 +52,7 @@ class DocumentIndexStatus(Base):
         nullable=False,
     )
     embedding_model: Mapped[str] = mapped_column(String(100), nullable=False)
+    sparse_model: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     qdrant_collection: Mapped[str] = mapped_column(String(100), nullable=False)
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False)
     is_current: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

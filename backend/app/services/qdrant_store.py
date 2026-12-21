@@ -6,6 +6,7 @@ from uuid import UUID
 from qdrant_client import AsyncQdrantClient, models
 
 from app.core.config import settings
+from app.services.sparse_embeddings import embed_sparse_query
 
 
 @lru_cache
@@ -19,23 +20,40 @@ def get_qdrant_client() -> AsyncQdrantClient:
     return AsyncQdrantClient(**kwargs)
 
 
+def _is_legacy_dense_only(collection: models.CollectionInfo) -> bool:
+    vectors = collection.config.params.vectors
+    if not isinstance(vectors, dict) or "dense" not in vectors:
+        return True
+    sparse = collection.config.params.sparse_vectors
+    return not sparse or "bm25" not in sparse
+
+
 async def ensure_collection() -> None:
     client = get_qdrant_client()
     exists = await client.collection_exists(settings.qdrant_collection)
     if exists:
+        info = await client.get_collection(settings.qdrant_collection)
+        if _is_legacy_dense_only(info):
+            raise RuntimeError(
+                "Legacy Qdrant collection schema; drop or rename the collection and reindex"
+            )
         return
     await client.create_collection(
         collection_name=settings.qdrant_collection,
-        vectors_config=models.VectorParams(
-            size=settings.embedding_dimensions,
-            distance=models.Distance.COSINE,
-        ),
+        vectors_config={
+            "dense": models.VectorParams(
+                size=settings.embedding_dimensions,
+                distance=models.Distance.COSINE,
+            )
+        },
+        sparse_vectors_config={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)},
     )
-    await client.create_payload_index(
-        collection_name=settings.qdrant_collection,
-        field_name="document_id",
-        field_schema=models.PayloadSchemaType.KEYWORD,
-    )
+    for field_name in ("document_id", "embedding_model", "sparse_model"):
+        await client.create_payload_index(
+            collection_name=settings.qdrant_collection,
+            field_name=field_name,
+            field_schema=models.PayloadSchemaType.KEYWORD,
+        )
 
 
 _ensure_lock = asyncio.Lock()
@@ -62,33 +80,52 @@ async def upsert_chunks(
     contents: list[str],
     embeddings: list[list[float]],
     chunk_indexes: list[int],
+    embedding_model: str,
+    sparse_model: str,
+    sparse_vectors: list[models.SparseVector],
+    document_metadata: Optional[dict[str, Any]] = None,
     locations: Optional[list[dict[str, Any]]] = None,
 ) -> None:
-    lengths = {len(chunk_ids), len(contents), len(embeddings), len(chunk_indexes)}
+    lengths = {
+        len(chunk_ids),
+        len(contents),
+        len(embeddings),
+        len(chunk_indexes),
+        len(sparse_vectors),
+    }
     if locations is not None:
         lengths.add(len(locations))
     if len(lengths) != 1:
         raise ValueError(
-            "chunk_ids, contents, embeddings and chunk_indexes must have "
-            f"equal lengths, got {len(chunk_ids)}, {len(contents)}, "
-            f"{len(embeddings)}, {len(chunk_indexes)}"
+            "chunk_ids, contents, embeddings, chunk_indexes and sparse_vectors "
+            f"must have equal lengths, got {len(chunk_ids)}, {len(contents)}, "
+            f"{len(embeddings)}, {len(chunk_indexes)}, {len(sparse_vectors)}"
         )
     await ensure_collection()
     points = []
-    for position, (chunk_id, content, embedding, chunk_index) in enumerate(
-        zip(chunk_ids, contents, embeddings, chunk_indexes)
+    for position, (chunk_id, content, embedding, chunk_index, sparse_vector) in enumerate(
+        zip(chunk_ids, contents, embeddings, chunk_indexes, sparse_vectors)
     ):
         payload: dict[str, Any] = {
             "document_id": str(document_id),
             "chunk_id": str(chunk_id),
             "chunk_index": chunk_index,
             "content": content,
+            "embedding_model": embedding_model,
+            "sparse_model": sparse_model,
+            **{key: value for key, value in (document_metadata or {}).items() if value is not None},
         }
         if locations is not None:
             payload.update(
                 {key: value for key, value in locations[position].items() if value is not None}
             )
-        points.append(models.PointStruct(id=str(chunk_id), vector=embedding, payload=payload))
+        points.append(
+            models.PointStruct(
+                id=str(chunk_id),
+                vector={"dense": embedding, "bm25": sparse_vector},
+                payload=payload,
+            )
+        )
     await get_qdrant_client().upsert(
         collection_name=settings.qdrant_collection,
         points=points,
@@ -125,30 +162,49 @@ async def delete_points(point_ids: list[UUID]) -> None:
 
 
 async def search_similar(
+    query_text: str,
     query_embedding: list[float],
     *,
     limit: int = 5,
     document_id: Optional[UUID] = None,
 ) -> list[models.ScoredPoint]:
     await _ensure_collection_once()
-    # document_id is reserved for restricting search to one document while
-    # excluding its draft/retired editions; the only current caller
-    # (rag.answer_question) does not pass it yet.
-    query_filter = None
+    must = [
+        models.FieldCondition(
+            key="embedding_model",
+            match=models.MatchValue(value=settings.embedding_model),
+        ),
+        models.FieldCondition(
+            key="sparse_model",
+            match=models.MatchValue(value=settings.sparse_model),
+        ),
+    ]
     if document_id is not None:
-        query_filter = models.Filter(
-            must=[
-                models.FieldCondition(
-                    key="document_id",
-                    match=models.MatchValue(value=str(document_id)),
-                )
-            ]
+        must.append(
+            models.FieldCondition(
+                key="document_id",
+                match=models.MatchValue(value=str(document_id)),
+            )
         )
+    qdrant_filter = models.Filter(must=must)
     result = await get_qdrant_client().query_points(
         collection_name=settings.qdrant_collection,
-        query=query_embedding,
+        prefetch=[
+            models.Prefetch(
+                query=query_embedding,
+                using="dense",
+                limit=limit * 4,
+                filter=qdrant_filter,
+            ),
+            models.Prefetch(
+                query=await embed_sparse_query(query_text),
+                using="bm25",
+                limit=limit * 4,
+                filter=qdrant_filter,
+            ),
+        ],
+        query=models.FusionQuery(fusion=models.Fusion.RRF),
         limit=limit,
-        query_filter=query_filter,
         with_payload=True,
     )
     return list(result.points)
@@ -168,14 +224,18 @@ async def snapshot_points(point_ids: list[UUID]) -> list[models.Record]:
         collection_name=settings.qdrant_collection,
         ids=[str(point_id) for point_id in point_ids],
         with_payload=True,
-        with_vector=True,
+        with_vectors=True,
     )
 
 
 async def restore_points(points: list) -> None:
     if not points:
         return
+    restored = [
+        models.PointStruct(id=point.id, vector=point.vector, payload=point.payload)
+        for point in points
+    ]
     await get_qdrant_client().upsert(
         collection_name=settings.qdrant_collection,
-        points=points,
+        points=restored,
     )

@@ -73,7 +73,7 @@ async def test_answer_question_history_last_n_chronological_no_duplicate(
 
     db.commit = commit_spy
 
-    async def fake_search(embedding, *, limit):
+    async def fake_search(query_text, embedding, *, limit):
         captured["events"].append("search")
         return []
 
@@ -105,7 +105,7 @@ async def test_answer_question_skips_broken_hits_and_empty_context_marker(
     chat_id = uuid.uuid4()
     db = StatementSession({Message: []})
 
-    async def fake_search(embedding, *, limit):
+    async def fake_search(query_text, embedding, *, limit):
         return [
             _hit({"document_id": str(uuid.uuid4()), "content": "no chunk id"}),
             _hit({"chunk_id": str(uuid.uuid4()), "content": "no document"}),
@@ -142,7 +142,7 @@ async def test_answer_question_citation_fallbacks_come_from_retrieved(
     document_id = uuid.uuid4()
     db = StatementSession({Message: []})
 
-    async def fake_search(embedding, *, limit):
+    async def fake_search(query_text, embedding, *, limit):
         return [
             _hit(
                 {

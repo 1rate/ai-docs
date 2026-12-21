@@ -14,6 +14,7 @@ from app.models.document_index_status import DocumentIndexStatus
 from app.services import minio_storage, qdrant_store
 from app.services.chunking import split_pages
 from app.services.embeddings import embed_texts
+from app.services.sparse_embeddings import embed_sparse_documents
 from app.services.text_extract import extract_pages
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ async def index_document(db: AsyncSession, document: Document) -> int:
 
     # Raises on a partial response, before anything is written or deleted.
     embeddings = await embed_texts(contents)
+    sparse_vectors = await embed_sparse_documents(contents)
 
     existing_result = await db.execute(
         select(DocumentChunk).where(DocumentChunk.document_id == document.id)
@@ -82,6 +84,15 @@ async def index_document(db: AsyncSession, document: Document) -> int:
         contents=contents,
         embeddings=embeddings,
         chunk_indexes=list(range(len(contents))),
+        embedding_model=settings.embedding_model,
+        sparse_model=settings.sparse_model,
+        sparse_vectors=sparse_vectors,
+        document_metadata={
+            "doc_type": document.doc_type,
+            "doc_number": document.doc_number,
+            "doc_date": document.doc_date.isoformat() if document.doc_date else None,
+            "jurisdiction": document.jurisdiction,
+        },
         locations=locations,
     )
 
@@ -157,24 +168,34 @@ async def _mark_index_current(db: AsyncSession, document: Document, *, chunk_cou
     result = await db.execute(
         select(DocumentIndexStatus).where(DocumentIndexStatus.document_id == document.id)
     )
+    rows = list(result.scalars().all())
     current: Optional[DocumentIndexStatus] = None
-    for row in result.scalars().all():
+    cleared = False
+    for row in rows:
         if row.qdrant_collection == settings.qdrant_collection:
             current = row
         else:
-            row.is_current = False
+            if row.is_current:
+                row.is_current = False
+                cleared = True
+    # Clear the old pointer first so the partial unique index on is_current
+    # never sees two current rows in the same flush.
+    if cleared:
+        await db.flush()
     if current is None:
         db.add(
             DocumentIndexStatus(
                 document_id=document.id,
                 qdrant_collection=settings.qdrant_collection,
                 embedding_model=settings.embedding_model,
+                sparse_model=settings.sparse_model,
                 chunk_count=chunk_count,
                 is_current=True,
             )
         )
         return
     current.embedding_model = settings.embedding_model
+    current.sparse_model = settings.sparse_model
     current.chunk_count = chunk_count
     current.is_current = True
 

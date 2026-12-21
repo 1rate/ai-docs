@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 75.0
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
+    sparse_model: str = "Qdrant/bm25"
+    sparse_language: str = "russian"
     requeue_pending_after_seconds: int = 60
     requeue_processing_after_seconds: int = 3600
     chunk_size: int = 1000
