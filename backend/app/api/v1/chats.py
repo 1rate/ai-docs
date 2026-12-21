@@ -261,6 +261,7 @@ async def create_message(
                             "user_message_id": str(user_message_id),
                             "message_id": str(assistant.id),
                             "telemetry": rag.telemetry.model_dump(mode="json"),
+                            "langfuse_trace_id": rag.langfuse_trace_id,
                         },
                     )
         except asyncio.CancelledError:

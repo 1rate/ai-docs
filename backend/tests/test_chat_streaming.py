@@ -115,6 +115,7 @@ async def test_create_message_streams_tokens_then_citation_then_done(monkeypatch
     assert citation_event["section_number"] == "12"
     assert citation_event["section_title"] == "Оплата труда"
     assert events[-1][1]["message_id"] == str(assistant.id)
+    assert events[-1][1]["langfuse_trace_id"] == "trace-1"
 
 
 @pytest.mark.asyncio
