@@ -371,6 +371,54 @@
         }
       }
     },
+    "/api/v1/documents/{document_id}/download": {
+      "get": {
+        "tags": [
+          "documents"
+        ],
+        "summary": "Download Document",
+        "operationId": "download_document_api_v1_documents__document_id__download_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentDownloadResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/documents/{document_id}": {
       "get": {
         "tags": [
@@ -1185,6 +1233,24 @@
         ],
         "title": "CitationRead"
       },
+      "DocumentDownloadResponse": {
+        "properties": {
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          }
+        },
+        "type": "object",
+        "required": [
+          "url",
+          "expires_in"
+        ],
+        "title": "DocumentDownloadResponse"
+      },
       "DocumentListResponse": {
         "properties": {
           "items": {
@@ -1226,10 +1292,6 @@
           "filename": {
             "type": "string",
             "title": "Filename"
-          },
-          "storage_key": {
-            "type": "string",
-            "title": "Storage Key"
           },
           "file_hash": {
             "type": "string",
@@ -1365,7 +1427,6 @@
         "required": [
           "id",
           "filename",
-          "storage_key",
           "file_hash",
           "size_bytes",
           "mime_type",

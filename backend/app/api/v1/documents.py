@@ -6,17 +6,21 @@ from datetime import date
 from io import BytesIO
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_admin, rate_limit_document_upload
+from app.api.deps import get_current_admin, get_current_user, rate_limit_document_upload
+from app.core.config import settings
 from app.db.session import get_db
+from app.models.chat import Chat, Message
+from app.models.citation import Citation
 from app.models.document import Document
-from app.models.enums import DocumentStatus
+from app.models.enums import DocumentStatus, UserRole
 from app.models.user import User
 from app.schemas.document import (
+    DocumentDownloadResponse,
     DocumentListResponse,
     DocumentRead,
     DocumentUpdate,
@@ -162,6 +166,46 @@ async def list_documents(
         page=page,
         page_size=page_size,
     )
+
+
+async def user_can_download(
+    db: AsyncSession, *, user_id: uuid.UUID, document_id: uuid.UUID
+) -> bool:
+    result = await db.execute(
+        select(Citation.id)
+        .join(Message, Citation.message_id == Message.id)
+        .join(Chat, Message.chat_id == Chat.id)
+        .where(Citation.document_id == document_id, Chat.user_id == user_id)
+        .limit(1)
+    )
+    return result.first() is not None
+
+
+@router.get("/{document_id}/download", response_model=DocumentDownloadResponse)
+async def download_document(
+    document_id: uuid.UUID,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> DocumentDownloadResponse:
+    document = await db.get(Document, document_id)
+    if document is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
+    if user.role != UserRole.admin and not await user_can_download(
+        db, user_id=user.id, document_id=document_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Document is not available for download",
+        )
+    url = await asyncio.to_thread(
+        minio_storage.presigned_get_url,
+        document.storage_key,
+        settings.download_url_expire_minutes,
+    )
+    # The URL is a short-lived bearer capability; never let a proxy cache the JSON.
+    response.headers["Cache-Control"] = "private, no-store"
+    return DocumentDownloadResponse(url=url, expires_in=settings.download_url_expire_minutes * 60)
 
 
 @router.get("/{document_id}", response_model=DocumentRead)

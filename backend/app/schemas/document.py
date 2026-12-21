@@ -12,7 +12,6 @@ class DocumentRead(BaseModel):
 
     id: uuid.UUID
     filename: str
-    storage_key: str
     file_hash: str
     size_bytes: int
     mime_type: str
@@ -52,3 +51,8 @@ class DocumentListResponse(BaseModel):
 class DocumentUploadResponse(BaseModel):
     id: uuid.UUID
     status: DocumentStatus = Field(description="pending until worker indexes")
+
+
+class DocumentDownloadResponse(BaseModel):
+    url: str
+    expires_in: int
