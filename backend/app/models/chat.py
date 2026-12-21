@@ -14,6 +14,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -72,7 +73,11 @@ class Message(Base):
             name="ck_messages_assistant_parent",
         ),
         Index("idx_messages_chat", "chat_id", "created_at"),
-        Index("idx_messages_parent", "parent_message_id", "variant_index"),
+        UniqueConstraint(
+            "parent_message_id",
+            "variant_index",
+            name="uq_messages_parent_variant",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

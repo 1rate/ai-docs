@@ -8,6 +8,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -24,6 +25,8 @@ from app.services.llm import LlmCompletionError
 from app.services.rag import stream_answer_events
 
 router = APIRouter(prefix="/chats", tags=["chats"])
+
+VARIANT_ALLOCATION_ATTEMPTS = 5
 
 
 async def _get_owned_chat(
@@ -160,45 +163,38 @@ async def list_messages(
     )
 
 
-@router.post("/{chat_id}/messages")
-async def create_message(
-    chat_id: uuid.UUID,
-    body: MessageCreate,
-    db: AsyncSession = Depends(get_db),
-    user: User = Depends(rate_limit_chat_messages),
-) -> StreamingResponse:
-    chat = await _get_owned_chat(db, chat_id=chat_id, user_id=user.id)
-    content = body.content.strip()
-    if not content:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Message content is empty",
-        )
+def _require_llm_configured() -> None:
     if not settings.llm_api_key:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="LLM is not configured: set LLM_API_KEY",
         )
 
-    now = datetime.now(timezone.utc)
-    user_message = Message(
-        chat_id=chat.id,
-        role=MessageRole.user,
-        content=content,
-    )
-    db.add(user_message)
-    chat.last_message_at = now
-    if not chat.title:
-        chat.title = content[:80]
-    await db.commit()
-    await db.refresh(user_message)
-    # Kept local: after a rollback the ORM object may be expired.
+
+async def _stream_chat_answer(
+    db: AsyncSession,
+    *,
+    chat: Chat,
+    user_message: Message,
+    variant_index: int,
+    exclude_parent_message_id: Optional[uuid.UUID] = None,
+) -> StreamingResponse:
     user_message_id = user_message.id
+    question = user_message.content
+    # Read before the generator starts: a rollback inside the generator expires
+    # ORM objects, and reading chat.id then would need a sync lazy load.
+    chat_id = chat.id
 
     async def event_stream() -> AsyncIterator[str]:
         citation_position = 0
+        current_variant_index = variant_index
         try:
-            async for kind, data in stream_answer_events(db, chat_id=chat.id, question=content):
+            async for kind, data in stream_answer_events(
+                db,
+                chat_id=chat.id,
+                question=question,
+                exclude_parent_message_id=exclude_parent_message_id,
+            ):
                 if kind == "token":
                     yield _sse("token", {"content": data})
                     continue
@@ -221,39 +217,48 @@ async def create_message(
                     continue
                 if kind == "done":
                     rag = data
-                    assistant = Message(
-                        chat_id=chat.id,
-                        role=MessageRole.assistant,
-                        content=rag.answer,
-                        parent_message_id=user_message_id,
-                        variant_index=0,
-                        model_name=rag.telemetry.model_name,
-                        prompt_tokens=rag.telemetry.prompt_tokens,
-                        completion_tokens=rag.telemetry.completion_tokens,
-                        cost=rag.telemetry.cost,
-                        cost_currency=rag.telemetry.cost_currency,
-                        latency_ms=rag.telemetry.latency_ms,
-                        langfuse_trace_id=rag.langfuse_trace_id,
-                        raw_request=rag.raw_request,
-                        raw_response=rag.raw_response,
-                    )
-                    db.add(assistant)
-                    await db.flush()
-
-                    for position, citation in enumerate(rag.citations):
-                        db.add(
-                            Citation(
-                                message_id=assistant.id,
-                                chunk_id=citation.chunk_id,
-                                document_id=citation.document_id,
-                                source_text=citation.source_text,
-                                relevance_score=citation.relevance_score,
-                                position=position,
-                            )
+                    for attempt in range(VARIANT_ALLOCATION_ATTEMPTS):
+                        assistant = Message(
+                            chat_id=chat_id,
+                            role=MessageRole.assistant,
+                            content=rag.answer,
+                            parent_message_id=user_message_id,
+                            variant_index=current_variant_index,
+                            model_name=rag.telemetry.model_name,
+                            prompt_tokens=rag.telemetry.prompt_tokens,
+                            completion_tokens=rag.telemetry.completion_tokens,
+                            cost=rag.telemetry.cost,
+                            cost_currency=rag.telemetry.cost_currency,
+                            latency_ms=rag.telemetry.latency_ms,
+                            langfuse_trace_id=rag.langfuse_trace_id,
+                            raw_request=rag.raw_request,
+                            raw_response=rag.raw_response,
                         )
-
-                    chat.last_message_at = datetime.now(timezone.utc)
-                    await db.commit()
+                        db.add(assistant)
+                        try:
+                            await db.flush()
+                            for position, citation in enumerate(rag.citations):
+                                db.add(
+                                    Citation(
+                                        message_id=assistant.id,
+                                        chunk_id=citation.chunk_id,
+                                        document_id=citation.document_id,
+                                        source_text=citation.source_text,
+                                        relevance_score=citation.relevance_score,
+                                        position=position,
+                                    )
+                                )
+                            chat.last_message_at = datetime.now(timezone.utc)
+                            await db.commit()
+                            break
+                        except IntegrityError:
+                            # Another regeneration took this variant index; re-allocate.
+                            await db.rollback()
+                            if attempt + 1 == VARIANT_ALLOCATION_ATTEMPTS:
+                                raise RuntimeError("Could not allocate message variant") from None
+                            current_variant_index = await _next_variant_index(
+                                db, parent_message_id=user_message_id
+                            )
 
                     yield _sse(
                         "done",
@@ -261,6 +266,7 @@ async def create_message(
                             "user_message_id": str(user_message_id),
                             "message_id": str(assistant.id),
                             "telemetry": rag.telemetry.model_dump(mode="json"),
+                            "langfuse_trace_id": rag.langfuse_trace_id,
                         },
                     )
         except asyncio.CancelledError:
@@ -289,4 +295,101 @@ async def create_message(
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
+    )
+
+
+@router.post("/{chat_id}/messages")
+async def create_message(
+    chat_id: uuid.UUID,
+    body: MessageCreate,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(rate_limit_chat_messages),
+) -> StreamingResponse:
+    chat = await _get_owned_chat(db, chat_id=chat_id, user_id=user.id)
+    content = body.content.strip()
+    if not content:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Message content is empty",
+        )
+    _require_llm_configured()
+
+    now = datetime.now(timezone.utc)
+    user_message = Message(
+        chat_id=chat.id,
+        role=MessageRole.user,
+        content=content,
+    )
+    db.add(user_message)
+    chat.last_message_at = now
+    if not chat.title:
+        chat.title = content[:80]
+    await db.commit()
+    await db.refresh(user_message)
+    return await _stream_chat_answer(
+        db,
+        chat=chat,
+        user_message=user_message,
+        variant_index=0,
+    )
+
+
+async def _next_variant_index(
+    db: AsyncSession,
+    *,
+    parent_message_id: uuid.UUID,
+) -> int:
+    # Short transaction: lock the user row, pick the next variant, release
+    # before the LLM call; the unique constraint on insert is the real guard
+    # against two concurrent regenerations picking the same index.
+    await db.execute(
+        select(Message)
+        .where(Message.id == parent_message_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    max_result = await db.execute(
+        select(func.coalesce(func.max(Message.variant_index), -1)).where(
+            Message.parent_message_id == parent_message_id
+        )
+    )
+    next_variant = int(max_result.scalar_one()) + 1
+    await db.commit()
+    return next_variant
+
+
+@router.post("/{chat_id}/messages/{message_id}/regenerate")
+async def regenerate_message(
+    chat_id: uuid.UUID,
+    message_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(rate_limit_chat_messages),
+) -> StreamingResponse:
+    chat = await _get_owned_chat(db, chat_id=chat_id, user_id=user.id)
+    message = await db.get(Message, message_id)
+    if message is None or message.chat_id != chat.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+    if message.role != MessageRole.assistant:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only assistant messages can be regenerated",
+        )
+    if message.parent_message_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Message has no parent message",
+        )
+    _require_llm_configured()
+
+    parent_id = message.parent_message_id
+    next_variant = await _next_variant_index(db, parent_message_id=parent_id)
+    user_message = await db.get(Message, parent_id)
+    if user_message is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Message not found")
+    return await _stream_chat_answer(
+        db,
+        chat=chat,
+        user_message=user_message,
+        variant_index=next_variant,
+        exclude_parent_message_id=parent_id,
     )

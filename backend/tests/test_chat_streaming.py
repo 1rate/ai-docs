@@ -71,7 +71,7 @@ def _rag_result(*, trace_id=None) -> RagResult:
 
 
 def _patch_stream(monkeypatch, *, error_after_token=None):
-    async def fake_stream(db_, *, chat_id, question):
+    async def fake_stream(db_, *, chat_id, question, exclude_parent_message_id=None):
         yield "token", "Ответ "
         if error_after_token is not None:
             raise error_after_token
@@ -115,6 +115,7 @@ async def test_create_message_streams_tokens_then_citation_then_done(monkeypatch
     assert citation_event["section_number"] == "12"
     assert citation_event["section_title"] == "Оплата труда"
     assert events[-1][1]["message_id"] == str(assistant.id)
+    assert events[-1][1]["langfuse_trace_id"] == "trace-1"
 
 
 @pytest.mark.asyncio
@@ -169,7 +170,7 @@ async def test_client_cancellation_saves_no_assistant(monkeypatch) -> None:
     started = asyncio.Event()
     release = asyncio.Event()
 
-    async def fake_stream(db_, *, chat_id, question):
+    async def fake_stream(db_, *, chat_id, question, exclude_parent_message_id=None):
         yield "token", "часть"
         started.set()
         await release.wait()
@@ -198,7 +199,7 @@ async def test_stream_answer_events_emits_tokens_citations_and_trace_id(monkeypa
     chunk_id = uuid.uuid4()
     document_id = uuid.uuid4()
 
-    async def fake_prepare(db, *, chat_id, question):
+    async def fake_prepare(db, *, chat_id, question, exclude_parent_message_id=None):
         return rag.PreparedAnswer(
             retrieved={
                 chunk_id: {
@@ -295,7 +296,7 @@ async def test_stream_answer_events_sets_trace_id_inside_active_span(monkeypatch
     monkeypatch.setattr(rag.tracing, "langfuse_enabled", lambda: True)
     monkeypatch.setattr(rag.tracing, "get_langfuse", lambda: fake)
 
-    async def fake_inner(db, *, chat_id, question):
+    async def fake_inner(db, *, chat_id, question, exclude_parent_message_id=None):
         result = _rag_result()
         yield "token", result.answer
         yield "done", result
