@@ -409,6 +409,8 @@ def _embed_client(monkeypatch, *, data=None, fail_status=False, key="test-key", 
     monkeypatch.setattr(embeddings.settings, "llm_api_key", key)
     monkeypatch.setattr(embeddings.settings, "embedding_api_base", "")
     monkeypatch.setattr(embeddings.settings, "embedding_api_key", "")
+    # Unit test of the HTTP layer: cache would hide repeated texts across tests.
+    monkeypatch.setattr(embeddings.settings, "cache_enabled", False)
     monkeypatch.setattr(embeddings, "httpx", SimpleNamespace(AsyncClient=FakeClient))
 
 

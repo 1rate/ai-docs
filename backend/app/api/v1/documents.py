@@ -27,6 +27,7 @@ from app.schemas.document import (
     DocumentUploadResponse,
 )
 from app.services import minio_storage, qdrant_store
+from app.services.cache import bump_index_version
 from app.workers.celery_app import process_document_task
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -265,6 +266,7 @@ async def delete_document(
 
     await db.delete(document)
     await db.commit()
+    await bump_index_version()
 
     try:
         await asyncio.to_thread(minio_storage.delete_file, storage_key)
