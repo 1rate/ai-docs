@@ -149,6 +149,7 @@ async def _answer_question_inner(
 
     query_embedding = (await embed_texts([question]))[0]
     hits = await qdrant_store.search_similar(
+        question,
         query_embedding,
         limit=settings.rag_top_k,
     )

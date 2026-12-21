@@ -9,6 +9,7 @@ from app.models.document_index_status import DocumentIndexStatus
 from app.services import embeddings, indexing, qdrant_store
 from app.services.chunking import TextChunk
 from app.services.text_extract import ExtractedPage
+from qdrant_client import models
 from sqlalchemy import Delete
 
 
@@ -26,17 +27,45 @@ def _chunk_row(document_id: uuid.UUID, index: int, content: str) -> DocumentChun
     )
 
 
+def _hybrid_collection_info():
+    from qdrant_client import models
+
+    return SimpleNamespace(
+        config=SimpleNamespace(
+            params=SimpleNamespace(
+                vectors={"dense": models.VectorParams(size=3, distance=models.Distance.COSINE)},
+                sparse_vectors={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)},
+            )
+        )
+    )
+
+
 class FakeQdrantClient:
-    def __init__(self, events: list[str]) -> None:
+    def __init__(self, events: list[str], *, exists: bool = True, info=None) -> None:
         self.events = events
+        self.exists = exists
+        self.info = info or _hybrid_collection_info()
         self.points: list = []
         self.deleted: list[str] = []
         self.stored: dict = {}
         self.collection_exists_calls = 0
+        self.created_collections: list[dict] = []
+        self.payload_indexes: list[tuple[str, object]] = []
+        self.query_calls: list[dict] = []
 
     async def collection_exists(self, _name: str) -> bool:
         self.collection_exists_calls += 1
-        return True
+        return self.exists
+
+    async def get_collection(self, _name: str):
+        return self.info
+
+    async def create_collection(self, **kwargs) -> None:
+        self.created_collections.append(kwargs)
+        self.exists = True
+
+    async def create_payload_index(self, *, collection_name: str, field_name: str, field_schema):
+        self.payload_indexes.append((field_name, field_schema))
 
     async def upsert(self, *, collection_name: str, points: list) -> None:
         self.events.append("upsert")
@@ -53,7 +82,8 @@ class FakeQdrantClient:
     async def retrieve(self, *, collection_name: str, ids: list, **_kwargs) -> list:
         return [self.stored[str(i)] for i in ids if str(i) in self.stored]
 
-    async def query_points(self, **_kwargs) -> SimpleNamespace:
+    async def query_points(self, **kwargs) -> SimpleNamespace:
+        self.query_calls.append(kwargs)
         return SimpleNamespace(points=[])
 
 
@@ -113,7 +143,7 @@ def _seed_stored(client: FakeQdrantClient, rows: list) -> None:
     for row in rows:
         client.stored[str(row.id)] = SimpleNamespace(
             id=str(row.id),
-            vector=[0.9],
+            vector={"dense": [0.9], "bm25": _sparse_vector()},
             payload={
                 "document_id": str(row.document_id),
                 "chunk_id": str(row.id),
@@ -123,11 +153,22 @@ def _seed_stored(client: FakeQdrantClient, rows: list) -> None:
         )
 
 
+def _sparse_vector():
+    from qdrant_client import models
+
+    return models.SparseVector(indices=[1, 2], values=[1.0, 1.0])
+
+
 def _prepare_indexing(monkeypatch, client, *, chunks: list[str], fail_embed: bool = False):
     async def embed(texts: list[str]) -> list[list[float]]:
         if fail_embed:
             raise RuntimeError("1 vectors for 2 texts")
         return [[0.1] for _ in texts]
+
+    async def embed_sparse(texts: list[str]) -> list:
+        return [_sparse_vector() for _ in texts]
+
+    monkeypatch.setattr(indexing, "embed_sparse_documents", embed_sparse)
 
     monkeypatch.setattr(indexing.minio_storage, "download_file", lambda _key: b"raw")
     monkeypatch.setattr(
@@ -152,6 +193,10 @@ def _document(chunk_count=3):
         mime_type="text/plain",
         filename="file.txt",
         chunk_count=chunk_count,
+        doc_type="law",
+        doc_number="12",
+        doc_date=None,
+        jurisdiction="RU",
     )
 
 
@@ -176,6 +221,12 @@ async def test_index_document_updates_rows_in_place_and_drops_stale_points(monke
     assert all(point.payload["document_id"] == str(document.id) for point in client.points)
     assert [point.payload["chunk_index"] for point in client.points] == [0, 1]
     assert [point.payload["content"] for point in client.points] == ["one", "two"]
+    assert all(
+        point.payload["embedding_model"] == settings.embedding_model for point in client.points
+    )
+    assert all(point.payload["sparse_model"] == settings.sparse_model for point in client.points)
+    assert all(point.payload["doc_type"] == "law" for point in client.points)
+    assert all(set(point.vector) == {"dense", "bm25"} for point in client.points)
     # Same rows, same ids: nothing is deleted and re-added.
     assert db.added == []
     assert old_rows[0].content == "one"
@@ -190,6 +241,8 @@ async def test_index_document_updates_rows_in_place_and_drops_stale_points(monke
     assert document.chunk_count == 2
     (status_row,) = db.status_added
     assert status_row.qdrant_collection == settings.qdrant_collection
+    assert status_row.embedding_model == settings.embedding_model
+    assert status_row.sparse_model == settings.sparse_model
     assert status_row.is_current is True
     # Only the removed chunk's DB row and point go away.
     assert "chunk_index >=" in str(db.deletes[0])
@@ -222,6 +275,8 @@ async def test_index_document_restores_overwritten_vectors_when_db_write_fails(
     # vectors, so PG and Qdrant do not diverge (I7).
     assert client.stored[str(old_rows[0].id)].payload["content"] == "old 0"
     assert client.stored[str(old_rows[1].id)].payload["content"] == "old 1"
+    assert set(client.stored[str(old_rows[0].id)].vector) == {"dense", "bm25"}
+    assert set(client.stored[str(old_rows[1].id)].vector) == {"dense", "bm25"}
     assert document.chunk_count == 2
 
 
@@ -249,13 +304,15 @@ async def test_mark_index_current_deactivates_other_collections(monkeypatch) -> 
         document_id=document.id,
         qdrant_collection=settings.qdrant_collection,
         embedding_model="old-model",
+        sparse_model="old-sparse",
         chunk_count=9,
         is_current=True,
     )
     stale = DocumentIndexStatus(
         document_id=document.id,
-        qdrant_collection="document_chunks_v1",
+        qdrant_collection="document_chunks_old",
         embedding_model="old-model",
+        sparse_model="old-sparse",
         chunk_count=7,
         is_current=True,
     )
@@ -270,6 +327,7 @@ async def test_mark_index_current_deactivates_other_collections(monkeypatch) -> 
     assert current.is_current is True
     assert current.chunk_count == 1
     assert current.embedding_model == settings.embedding_model
+    assert current.sparse_model == settings.sparse_model
     assert db.status_added == []
 
 
@@ -279,8 +337,13 @@ async def test_search_similar_ensures_collection_once_per_process(monkeypatch) -
     monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)
     monkeypatch.setattr(qdrant_store, "_ensure_done", False)
 
-    await qdrant_store.search_similar([0.1])
-    await qdrant_store.search_similar([0.1])
+    async def embed_query(_text: str):
+        return _sparse_vector()
+
+    monkeypatch.setattr(qdrant_store, "embed_sparse_query", embed_query)
+
+    await qdrant_store.search_similar("question", [0.1])
+    await qdrant_store.search_similar("question", [0.1])
 
     assert client.collection_exists_calls == 1
 
@@ -299,6 +362,10 @@ async def test_upsert_chunks_success_point_id_equals_chunk_id(monkeypatch) -> No
         contents=["alpha", "beta"],
         embeddings=[[0.1], [0.2]],
         chunk_indexes=[0, 1],
+        embedding_model=settings.embedding_model,
+        sparse_model=settings.sparse_model,
+        sparse_vectors=[_sparse_vector(), _sparse_vector()],
+        document_metadata={"doc_type": "law", "doc_number": None},
     )
 
     assert [str(p.id) for p in client.points] == [str(i) for i in ids]
@@ -306,6 +373,12 @@ async def test_upsert_chunks_success_point_id_equals_chunk_id(monkeypatch) -> No
     assert all(p.payload["document_id"] == str(document_id) for p in client.points)
     assert [p.payload["chunk_index"] for p in client.points] == [0, 1]
     assert [p.payload["content"] for p in client.points] == ["alpha", "beta"]
+    assert all(set(p.vector) == {"dense", "bm25"} for p in client.points)
+    assert all(isinstance(p.vector["bm25"], models.SparseVector) for p in client.points)
+    assert all(p.payload["embedding_model"] == settings.embedding_model for p in client.points)
+    assert all(p.payload["sparse_model"] == settings.sparse_model for p in client.points)
+    assert all(p.payload["doc_type"] == "law" for p in client.points)
+    assert all("doc_number" not in p.payload for p in client.points)
 
 
 def _embed_client(monkeypatch, *, data=None, fail_status=False, key="test-key"):
@@ -384,6 +457,9 @@ async def test_upsert_chunks_rejects_mismatched_lengths() -> None:
             contents=["a", "b"],
             embeddings=[[0.1]],
             chunk_indexes=[0, 1],
+            embedding_model=settings.embedding_model,
+            sparse_model=settings.sparse_model,
+            sparse_vectors=[_sparse_vector(), _sparse_vector()],
         )
 
 
@@ -435,6 +511,8 @@ async def test_index_document_rollback_delete_failure_still_restores_and_raises_
 
     assert client.stored[str(old_rows[0].id)].payload["content"] == "old 0"
     assert client.stored[str(old_rows[1].id)].payload["content"] == "old 1"
+    assert set(client.stored[str(old_rows[0].id)].vector) == {"dense", "bm25"}
+    assert set(client.stored[str(old_rows[1].id)].vector) == {"dense", "bm25"}
 
 
 @pytest.mark.asyncio
@@ -466,3 +544,110 @@ async def test_snapshot_points_ensures_collection_first(monkeypatch) -> None:
     result = await qdrant_store.snapshot_points([uuid.uuid4()])
     assert result == []
     assert client.collection_exists_calls >= 1
+
+
+@pytest.mark.asyncio
+async def test_ensure_collection_creates_dense_and_bm25_with_payload_indexes(monkeypatch) -> None:
+    client = FakeQdrantClient([], exists=False)
+    monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)
+
+    await qdrant_store.ensure_collection()
+
+    (created,) = client.created_collections
+    assert set(created["vectors_config"]) == {"dense"}
+    assert created["vectors_config"]["dense"].size == settings.embedding_dimensions
+    assert created["vectors_config"]["dense"].distance == models.Distance.COSINE
+    assert set(created["sparse_vectors_config"]) == {"bm25"}
+    assert created["sparse_vectors_config"]["bm25"].modifier == models.Modifier.IDF
+    assert [field for field, _ in client.payload_indexes] == [
+        "document_id",
+        "embedding_model",
+        "sparse_model",
+    ]
+    assert all(schema == models.PayloadSchemaType.KEYWORD for _, schema in client.payload_indexes)
+
+
+@pytest.mark.asyncio
+async def test_ensure_collection_rejects_legacy_dense_only_schema(monkeypatch) -> None:
+    legacy_info = SimpleNamespace(
+        config=SimpleNamespace(
+            params=SimpleNamespace(
+                vectors=models.VectorParams(size=3, distance=models.Distance.COSINE),
+                sparse_vectors=None,
+            )
+        )
+    )
+    client = FakeQdrantClient([], exists=True, info=legacy_info)
+    monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)
+
+    with pytest.raises(
+        RuntimeError,
+        match="Legacy Qdrant collection schema; drop or rename the collection and reindex",
+    ):
+        await qdrant_store.ensure_collection()
+
+
+@pytest.mark.asyncio
+async def test_search_similar_uses_dense_and_sparse_prefetch_with_rrf_and_filters(
+    monkeypatch,
+) -> None:
+    client = FakeQdrantClient([])
+    monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)
+    monkeypatch.setattr(qdrant_store, "_ensure_done", True)
+
+    async def embed_query(text: str):
+        assert text == "query text"
+        return _sparse_vector()
+
+    monkeypatch.setattr(qdrant_store, "embed_sparse_query", embed_query)
+    document_id = uuid.uuid4()
+
+    await qdrant_store.search_similar(
+        "query text", [0.1, 0.2, 0.3], limit=5, document_id=document_id
+    )
+
+    (call,) = client.query_calls
+    assert isinstance(call["query"], models.FusionQuery)
+    assert call["query"].fusion == models.Fusion.RRF
+    assert call["limit"] == 5
+    assert call["with_payload"] is True
+    prefetches = call["prefetch"]
+    assert [prefetch.using for prefetch in prefetches] == ["dense", "bm25"]
+    assert prefetches[0].query == [0.1, 0.2, 0.3]
+    assert isinstance(prefetches[1].query, models.SparseVector)
+    assert all(prefetch.limit == 20 for prefetch in prefetches)
+    for prefetch in prefetches:
+        conditions = {condition.key: condition.match.value for condition in prefetch.filter.must}
+        assert conditions == {
+            "embedding_model": settings.embedding_model,
+            "sparse_model": settings.sparse_model,
+            "document_id": str(document_id),
+        }
+
+
+@pytest.mark.asyncio
+async def test_mark_index_current_across_collections_clears_old_and_writes_sparse_model(
+    monkeypatch,
+) -> None:
+    document = _document(chunk_count=0)
+    old_collection_row = DocumentIndexStatus(
+        document_id=document.id,
+        qdrant_collection="document_chunks_old",
+        embedding_model="old-model",
+        sparse_model=None,
+        chunk_count=9,
+        is_current=True,
+    )
+    events: list[str] = []
+    db = FakeSession([], events, status_rows=[old_collection_row])
+    client = FakeQdrantClient(events)
+    _prepare_indexing(monkeypatch, client, chunks=["one"])
+
+    await indexing.index_document(db, document)
+
+    assert old_collection_row.is_current is False
+    (new_row,) = db.status_added
+    assert new_row.qdrant_collection == settings.qdrant_collection
+    assert new_row.embedding_model == settings.embedding_model
+    assert new_row.sparse_model == settings.sparse_model
+    assert new_row.is_current is True
