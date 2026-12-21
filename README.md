@@ -44,7 +44,7 @@ Auth:
 - `POST /api/v1/auth/logout` — revoke refresh + blacklist access в Redis + clear cookies
 - `GET /api/v1/auth/me` — cookie или `Authorization: Bearer`
 
-Documents (admin): `POST/GET/DELETE /api/v1/documents`. После upload: `make worker`.
+Documents (admin): `POST/GET/DELETE /api/v1/documents`. После upload: `make worker` (индексация) и `make beat` (повторная постановка зависших документов).
 
 Для индексации в `backend/.env` нужен `LLM_API_KEY`.  
 Живой Swagger: http://localhost:8000/docs  

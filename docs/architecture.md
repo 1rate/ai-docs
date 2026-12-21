@@ -24,8 +24,8 @@ Auth: access JWT (короткий) + refresh (БД) + httpOnly cookies; logout 
 | PostgreSQL | users, chats, messages, documents, текст чанков, refresh_tokens |
 | Qdrant | эмбеддинги чанков, similarity search |
 | MinIO | исходные файлы (PDF/DOCX/TXT) |
-| Redis | очередь индексации; blacklist access; rate limit; позже кеш ответов |
-| Worker | `make worker` — индексация документов |
+| Redis | брокер Celery; blacklist access; rate limit; позже кеш ответов |
+| Worker | `make worker` индексация документов; `make beat` requeue зависших |
 | LLM / Embedding API | через HTTP (сейчас); позже LiteLLM → OpenAI / Ollama / … |
 
 ## Общий пайплайн

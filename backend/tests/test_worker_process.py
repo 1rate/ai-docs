@@ -1,9 +1,9 @@
-import asyncio
 import uuid
 from unittest.mock import AsyncMock
 
 import pytest
 from app.models.document import Document
+from app.models.document_index_status import DocumentIndexStatus
 from app.models.enums import DocumentStatus
 from app.workers import indexer
 
@@ -28,18 +28,20 @@ def _document(**overrides) -> Document:
 def session(monkeypatch):
     db = StatementSession()
     monkeypatch.setattr(indexer, "AsyncSessionLocal", lambda: db)
+    monkeypatch.setattr(indexer, "_try_advisory_lock", AsyncMock(return_value=object()))
+    monkeypatch.setattr(indexer, "_release_advisory_lock", AsyncMock())
     return db
 
 
 @pytest.mark.asyncio
 async def test_process_document_bad_uuid_is_skipped(session) -> None:
-    await indexer.process_document("not-a-uuid")
+    await indexer.process_document_async("not-a-uuid")
     assert session.commits == 0
 
 
 @pytest.mark.asyncio
 async def test_process_document_missing_document_is_skipped(session) -> None:
-    await indexer.process_document(str(uuid.uuid4()))
+    await indexer.process_document_async(str(uuid.uuid4()))
     assert session.commits == 0
 
 
@@ -50,7 +52,7 @@ async def test_process_document_success_marks_ready(session, monkeypatch) -> Non
     mock_index = AsyncMock(return_value=3)
     monkeypatch.setattr(indexer, "index_document", mock_index)
 
-    await indexer.process_document(str(doc.id))
+    await indexer.process_document_async(str(doc.id))
 
     mock_index.assert_awaited_once_with(session, doc)
     assert doc.status == DocumentStatus.ready
@@ -67,7 +69,7 @@ async def test_process_document_failure_marks_failed_with_message(session, monke
         indexer, "index_document", AsyncMock(side_effect=ValueError("boom details"))
     )
 
-    await indexer.process_document(str(doc.id))
+    await indexer.process_document_async(str(doc.id))
 
     assert doc.status == DocumentStatus.failed
     assert doc.error_message == "boom details"
@@ -76,41 +78,51 @@ async def test_process_document_failure_marks_failed_with_message(session, monke
 
 
 @pytest.mark.asyncio
-async def test_run_worker_continues_after_bad_queue_entries(session, monkeypatch) -> None:
-    # I12: an exception escaping process_document and None polls (periodic
-    # requeue) must not stop the loop (review finding).
-    good = _document()
-    session.rows[Document] = [good]
-    real_process = indexer.process_document
-    calls: list[str] = []
-
-    async def flaky_process(document_id: str) -> None:
-        calls.append(document_id)
-        if document_id == "explode":
-            raise RuntimeError("process exploded")
-        await real_process(document_id)
-
-    queue = iter(
-        ["not-a-uuid", "explode", *([None] * indexer.REQUEUE_EVERY_EMPTY_POLLS), str(good.id)]
+async def test_reindex_failure_keeps_ready_document_with_live_index(session, monkeypatch) -> None:
+    doc = _document(status=DocumentStatus.ready)
+    session.rows[Document] = [doc]
+    session.rows[DocumentIndexStatus] = [
+        DocumentIndexStatus(
+            id=uuid.uuid4(),
+            document_id=doc.id,
+            embedding_model="text-embedding-3-small",
+            qdrant_collection="document_chunks",
+            chunk_count=2,
+            is_current=True,
+        )
+    ]
+    monkeypatch.setattr(
+        indexer, "index_document", AsyncMock(side_effect=ValueError("reindex boom"))
     )
 
-    async def fake_dequeue(timeout_seconds=5):
-        try:
-            return next(queue)
-        except StopIteration:
-            raise asyncio.CancelledError from None
+    await indexer.process_document_async(str(doc.id), force=True)
 
-    monkeypatch.setattr(indexer, "index_document", AsyncMock(return_value=1))
-    monkeypatch.setattr(indexer, "dequeue_document_indexing", fake_dequeue)
-    monkeypatch.setattr(indexer, "process_document", flaky_process)
-    requeue = AsyncMock(return_value=0)
-    monkeypatch.setattr(indexer, "requeue_stale_documents", requeue)
+    assert doc.status == DocumentStatus.ready  # old index is still live
+    assert doc.error_message == "reindex boom"
+    assert session.rollbacks == 1
 
-    task = asyncio.create_task(indexer.run_worker())
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(asyncio.shield(task), timeout=5)
 
-    assert good.status == DocumentStatus.ready
-    assert calls[0] == "not-a-uuid" and "explode" in calls and str(good.id) in calls
-    # startup sweep + one periodic requeue after REQUEUE_EVERY_EMPTY_POLLS Nones
-    assert requeue.await_count == 2
+@pytest.mark.asyncio
+async def test_duplicate_task_on_ready_document_is_skipped(session, monkeypatch) -> None:
+    doc = _document(status=DocumentStatus.ready)
+    session.rows[Document] = [doc]
+    mock_index = AsyncMock(return_value=1)
+    monkeypatch.setattr(indexer, "index_document", mock_index)
+
+    await indexer.process_document_async(str(doc.id))
+
+    mock_index.assert_not_awaited()
+    assert session.commits == 0
+
+
+@pytest.mark.asyncio
+async def test_process_document_releases_lock_even_on_failure(session, monkeypatch) -> None:
+    doc = _document()
+    session.rows[Document] = [doc]
+    monkeypatch.setattr(indexer, "index_document", AsyncMock(side_effect=ValueError("boom")))
+
+    await indexer.process_document_async(str(doc.id))
+
+    indexer._release_advisory_lock.assert_awaited_once_with(
+        indexer._try_advisory_lock.return_value, doc.id
+    )

@@ -1,0 +1,85 @@
+import asyncio
+import os
+import uuid
+
+import pytest
+import pytest_asyncio
+from app.models import Document, User
+from app.models.enums import DocumentStatus, UserRole
+from app.workers import indexer
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from tests.conftest import truncate_tables
+
+TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
+
+pytestmark = pytest.mark.skipif(not TEST_DATABASE_URL, reason="TEST_DATABASE_URL is not set")
+
+
+@pytest_asyncio.fixture
+async def test_engine():
+    """Real Postgres: the advisory lock only exists in the database."""
+    engine = create_async_engine(TEST_DATABASE_URL)
+    await truncate_tables(engine)
+    try:
+        yield engine
+    finally:
+        await truncate_tables(engine)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_parallel_indexing_of_one_document_runs_once(test_engine, monkeypatch) -> None:
+    session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    async with session_factory() as db:
+        user = User(
+            id=uuid.uuid4(),
+            email="lock@example.com",
+            first_name="Lock",
+            last_name="Test",
+            hashed_password="x",
+            role=UserRole.admin,
+        )
+        document = Document(
+            id=uuid.uuid4(),
+            filename="doc.pdf",
+            storage_key="k/doc.pdf",
+            file_hash=uuid.uuid4().hex,
+            size_bytes=10,
+            mime_type="application/pdf",
+            status=DocumentStatus.pending,
+            uploaded_by=user.id,
+        )
+        db.add_all([user, document])
+        await db.commit()
+
+    runs: list[uuid.UUID] = []
+    active = 0
+    overlapped = False
+
+    async def slow_index(_db, doc):
+        nonlocal active, overlapped
+        active += 1
+        overlapped = overlapped or active > 1
+        runs.append(doc.id)
+        await asyncio.sleep(0.3)
+        active -= 1
+        return 1
+
+    monkeypatch.setattr(indexer, "AsyncSessionLocal", session_factory)
+    monkeypatch.setattr(indexer, "engine", test_engine)
+    monkeypatch.setattr(indexer, "index_document", slow_index)
+
+    await asyncio.gather(
+        indexer.process_document_async(str(document.id)),
+        indexer.process_document_async(str(document.id)),
+    )
+
+    assert runs == [document.id]  # the second worker exited without indexing
+    assert not overlapped
+
+    await indexer.process_document_async(str(document.id), force=True)
+    assert runs == [document.id, document.id]  # lock released, next run proceeds
+    async with session_factory() as db:
+        refreshed = await db.get(Document, document.id)
+        assert refreshed.status == DocumentStatus.ready

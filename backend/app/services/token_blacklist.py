@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from app.services.queue import get_redis
+from app.core.redis import get_redis
 
 BLACKLIST_PREFIX = "auth:blacklist:"
 

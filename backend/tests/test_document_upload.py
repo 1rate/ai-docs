@@ -55,7 +55,7 @@ async def test_upload_duplicate_race_returns_409_and_deletes_orphan(monkeypatch)
     def fake_delete(storage_key):
         deleted.append(storage_key)
 
-    async def unexpected_enqueue(_document_id):
+    def unexpected_delay(_document_id):
         raise AssertionError("a rejected duplicate must not be enqueued")
 
     class FakeResult:
@@ -81,7 +81,7 @@ async def test_upload_duplicate_race_returns_409_and_deletes_orphan(monkeypatch)
     db = FakeDb()
     monkeypatch.setattr(documents.minio_storage, "upload_file", fake_upload)
     monkeypatch.setattr(documents.minio_storage, "delete_file", fake_delete)
-    monkeypatch.setattr(documents, "enqueue_document_indexing", unexpected_enqueue)
+    monkeypatch.setattr(documents, "process_document_task", SimpleNamespace(delay=unexpected_delay))
 
     with pytest.raises(HTTPException) as error:
         await documents.upload_document(
@@ -194,10 +194,10 @@ async def test_upload_enqueue_failure_leaves_committed_pending_document(monkeypa
     deleted: list[str] = []
     _patch_storage(monkeypatch, uploaded=[], deleted=deleted)
 
-    async def broken_enqueue(_document_id):
+    def broken_delay(_document_id):
         raise ConnectionError("redis down")
 
-    monkeypatch.setattr(documents, "enqueue_document_indexing", broken_enqueue)
+    monkeypatch.setattr(documents, "process_document_task", SimpleNamespace(delay=broken_delay))
     db = _HappyDb()
     admin = SimpleNamespace(id=uuid.uuid4())
 
@@ -217,10 +217,10 @@ async def test_upload_happy_path_metadata(monkeypatch) -> None:
     _patch_storage(monkeypatch, uploaded=uploaded, deleted=deleted)
     enqueued: list[str] = []
 
-    async def fake_enqueue(document_id):
+    def fake_delay(document_id):
         enqueued.append(document_id)
 
-    monkeypatch.setattr(documents, "enqueue_document_indexing", fake_enqueue)
+    monkeypatch.setattr(documents, "process_document_task", SimpleNamespace(delay=fake_delay))
     db = _HappyDb()
     admin = SimpleNamespace(id=uuid.uuid4())
     content = b"%PDF-fake-content"

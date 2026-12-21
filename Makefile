@@ -1,4 +1,4 @@
-.PHONY: install up down ps logs run worker health migrate migrate-new admin openapi lint format test
+.PHONY: install up down ps logs run worker beat health migrate migrate-new admin openapi lint format test
 
 install:
 	cd backend && .venv/bin/pip install -r requirements.txt
@@ -19,7 +19,10 @@ run:
 	cd backend && .venv/bin/uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 worker:
-	cd backend && .venv/bin/python -m app.workers.indexer
+	cd backend && .venv/bin/celery -A app.workers.celery_app worker --loglevel=info --pool=solo
+
+beat:
+	cd backend && .venv/bin/celery -A app.workers.celery_app beat --loglevel=info
 
 health:
 	curl -s http://localhost:8000/api/v1/health | python3 -m json.tool
