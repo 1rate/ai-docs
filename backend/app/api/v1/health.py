@@ -1,4 +1,5 @@
 import asyncio
+import time
 
 from fastapi import APIRouter
 from sqlalchemy import text
@@ -12,6 +13,7 @@ from app.services import minio_storage, qdrant_store
 router = APIRouter(tags=["health"])
 
 CHECK_TIMEOUT_SECONDS = 3
+STARTED_AT = time.monotonic()
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -55,6 +57,8 @@ async def health() -> HealthResponse:
     return HealthResponse(
         status=status_value,
         app=settings.app_name,
+        version=settings.app_version,
+        uptime_seconds=int(time.monotonic() - STARTED_AT),
         env=settings.app_env,
         checks=checks,
     )

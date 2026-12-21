@@ -65,6 +65,9 @@ def deps_ok(monkeypatch):
 async def test_health_all_ok(deps_ok) -> None:
     result = await health.health()
     assert result.status == "ok"
+    assert result.app == "ai-docs"
+    assert result.version == "0.1.0"
+    assert result.uptime_seconds >= 0
     assert result.checks == {
         "postgres": "ok",
         "redis": "ok",

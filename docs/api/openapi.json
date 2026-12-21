@@ -2143,6 +2143,14 @@
             "type": "string",
             "title": "App"
           },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "uptime_seconds": {
+            "type": "integer",
+            "title": "Uptime Seconds"
+          },
           "env": {
             "type": "string",
             "title": "Env"
@@ -2159,6 +2167,8 @@
         "required": [
           "status",
           "app",
+          "version",
+          "uptime_seconds",
           "env",
           "checks"
         ],
