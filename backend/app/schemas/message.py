@@ -88,3 +88,4 @@ class RagResult(BaseModel):
     telemetry: MessageTelemetry
     raw_request: Optional[dict[str, Any]] = None
     raw_response: Optional[dict[str, Any]] = None
+    langfuse_trace_id: Optional[str] = None

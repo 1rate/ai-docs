@@ -210,6 +210,7 @@ async def create_message(
             cost=rag.telemetry.cost,
             cost_currency=rag.telemetry.cost_currency,
             latency_ms=rag.telemetry.latency_ms,
+            langfuse_trace_id=rag.langfuse_trace_id,
             raw_request=rag.raw_request,
             raw_response=rag.raw_response,
         )

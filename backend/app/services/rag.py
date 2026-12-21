@@ -5,6 +5,7 @@ from typing import Any, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import tracing
 from app.core.config import settings
 from app.models.chat import Message
 from app.models.enums import MessageRole
@@ -105,6 +106,28 @@ def _to_rag_citations(
 
 
 async def answer_question(
+    db: AsyncSession,
+    *,
+    chat_id: uuid.UUID,
+    question: str,
+) -> RagResult:
+    if not tracing.langfuse_enabled():
+        return await _answer_question_inner(db, chat_id=chat_id, question=question)
+    with tracing.get_langfuse().start_as_current_span(
+        name="rag-answer", input={"question": question}
+    ) as span:
+        result = await _answer_question_inner(db, chat_id=chat_id, question=question)
+        span.update(
+            output={
+                "answer": result.answer,
+                "chunk_ids": [str(c.chunk_id) for c in result.citations],
+            }
+        )
+        result.langfuse_trace_id = tracing.current_trace_id()
+        return result
+
+
+async def _answer_question_inner(
     db: AsyncSession,
     *,
     chat_id: uuid.UUID,
