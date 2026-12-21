@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "ai-docs"
+    app_version: str = "0.1.0"
     app_env: str = "production"
     debug: bool = False
 

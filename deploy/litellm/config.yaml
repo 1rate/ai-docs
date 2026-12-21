@@ -1,0 +1,17 @@
+model_list:
+  - model_name: deepseek/deepseek-v4.1-flash-1214-free
+    litellm_params:
+      model: openai/deepseek/deepseek-v4.1-flash-1214-free
+      api_base: os.environ/UPSTREAM_API_BASE
+      api_key: os.environ/UPSTREAM_API_KEY
+  - model_name: text-embedding-3-small
+    litellm_params:
+      model: openai/text-embedding-3-small
+      api_base: os.environ/EMBEDDING_UPSTREAM_API_BASE
+      api_key: os.environ/EMBEDDING_UPSTREAM_API_KEY
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+
+litellm_settings:
+  drop_params: true

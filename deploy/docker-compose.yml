@@ -1,3 +1,70 @@
+x-backend-env: &backend-env
+  APP_ENV: ${APP_ENV:-dev}
+  DEBUG: ${DEBUG:-false}
+  DATABASE_URL: postgresql+asyncpg://ai_docs:ai_docs@postgres:5432/ai_docs
+  REDIS_URL: redis://redis:6379/0
+  QDRANT_URL: http://qdrant:6333
+  QDRANT_COLLECTION: ${QDRANT_COLLECTION:-document_chunks}
+  MINIO_ENDPOINT: minio:9000
+  MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+  MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+  MINIO_BUCKET: ${MINIO_BUCKET:-documents}
+  MINIO_SECURE: "false"
+  MINIO_REGION: ${MINIO_REGION:-us-east-1}
+  DOWNLOAD_URL_EXPIRE_MINUTES: ${DOWNLOAD_URL_EXPIRE_MINUTES:-15}
+  LLM_API_BASE: http://litellm:4000/v1
+  LLM_API_KEY: ${LITELLM_MASTER_KEY:-sk-litellm-master}
+  LLM_MODEL: ${LLM_MODEL:-deepseek/deepseek-v4.1-flash-1214-free}
+  EMBEDDING_API_BASE: http://litellm:4000/v1
+  EMBEDDING_API_KEY: ${LITELLM_MASTER_KEY:-sk-litellm-master}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+  EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
+  SPARSE_MODEL: ${SPARSE_MODEL:-Qdrant/bm25}
+  SPARSE_LANGUAGE: ${SPARSE_LANGUAGE:-russian}
+  LANGFUSE_HOST: http://langfuse-web:3000
+  LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+  LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-change-me-in-production-min-32-chars}
+  COOKIE_SECURE: ${COOKIE_SECURE:-false}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173}
+  CACHE_ENABLED: ${CACHE_ENABLED:-true}
+
+x-langfuse-env: &langfuse-env
+  DATABASE_URL: postgresql://postgres:postgres@langfuse-postgres:5432/postgres
+  CLICKHOUSE_URL: http://clickhouse:8123
+  CLICKHOUSE_MIGRATION_URL: clickhouse://clickhouse:9000
+  CLICKHOUSE_USER: clickhouse
+  CLICKHOUSE_PASSWORD: clickhouse
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  # Langfuse has no REDIS_DB setting: the DB is part of the connection string.
+  REDIS_CONNECTION_STRING: redis://redis:6379/1
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: ${LANGFUSE_S3_EVENT_UPLOAD_REGION:-us-east-1}
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+  LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: ${LANGFUSE_S3_MEDIA_UPLOAD_REGION:-us-east-1}
+  NEXTAUTH_URL: http://localhost:3001
+  NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-dev-nextauth-secret-change-me}
+  SALT: ${SALT:-dev-salt-change-me}
+  ENCRYPTION_KEY: ${ENCRYPTION_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
+  TELEMETRY_ENABLED: "false"
+  LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:-ai-docs-org}
+  LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:-AI Docs}
+  LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:-ai-docs-project}
+  LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:-AI Docs}
+  LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+  LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+  LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:-admin@example.com}
+  LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME:-Admin}
+  LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:-admin12345}
+
 services:
   postgres:
     image: postgres:16
@@ -33,8 +100,8 @@ services:
     image: bitnamilegacy/minio:2025.7.23-debian-12-r5
     container_name: ai-docs-minio
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
       MINIO_DEFAULT_BUCKETS: documents
     ports:
       - "9000:9000"
@@ -62,8 +129,175 @@ services:
       timeout: 5s
       retries: 10
 
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable
+    container_name: ai-docs-litellm
+    ports:
+      - "4000:4000"
+    volumes:
+      - ./litellm/config.yaml:/app/config.yaml:ro
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-litellm-master}
+      UPSTREAM_API_BASE: ${UPSTREAM_API_BASE:-https://api.tokenrouter.com/v1}
+      UPSTREAM_API_KEY: ${UPSTREAM_API_KEY:-}
+      UPSTREAM_FALLBACK_API_KEY: ${UPSTREAM_FALLBACK_API_KEY:-}
+      UPSTREAM_FALLBACK_MODEL: ${UPSTREAM_FALLBACK_MODEL:-}
+      # Default to the chat upstream; override when embeddings live elsewhere.
+      EMBEDDING_UPSTREAM_API_BASE: ${EMBEDDING_UPSTREAM_API_BASE:-${UPSTREAM_API_BASE:-https://api.tokenrouter.com/v1}}
+      EMBEDDING_UPSTREAM_API_KEY: ${EMBEDDING_UPSTREAM_API_KEY:-${UPSTREAM_API_KEY:-}}
+
+  api:
+    build: ../backend
+    container_name: ai-docs-api
+    environment:
+      <<: *backend-env
+      MINIO_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-localhost:9000}
+      MINIO_PUBLIC_SECURE: ${MINIO_PUBLIC_SECURE:-false}
+    volumes:
+      - fastembed_cache:/tmp/fastembed_cache
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      litellm:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    command: >
+      sh -c "alembic upgrade head &&
+      uvicorn app.main:app --host 0.0.0.0 --port 8000"
+
+  worker:
+    build: ../backend
+    container_name: ai-docs-worker
+    environment:
+      <<: *backend-env
+    volumes:
+      - fastembed_cache:/tmp/fastembed_cache
+    depends_on:
+      api:
+        condition: service_healthy
+    command: celery -A app.workers.celery_app worker -l info
+
+  beat:
+    build: ../backend
+    container_name: ai-docs-beat
+    environment:
+      <<: *backend-env
+    depends_on:
+      api:
+        condition: service_healthy
+    command: celery -A app.workers.celery_app beat -l info --schedule=/tmp/celerybeat-schedule
+
+  langfuse-postgres:
+    image: postgres:16
+    container_name: ai-docs-langfuse-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.3.62.3
+    container_name: ai-docs-clickhouse
+    environment:
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: clickhouse
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  langfuse-web:
+    image: docker.langfuse.com/langfuse/langfuse:4
+    container_name: ai-docs-langfuse-web
+    ports:
+      - "3001:3000"
+    environment:
+      <<: *langfuse-env
+    depends_on:
+      langfuse-postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  langfuse-worker:
+    image: docker.langfuse.com/langfuse/langfuse-worker:4
+    container_name: ai-docs-langfuse-worker
+    environment:
+      <<: *langfuse-env
+    depends_on:
+      langfuse-postgres:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  minio-init:
+    # Same MinIO image as the server: it ships the mc client and stays pullable
+    # where the minio/mc image on Docker Hub is not.
+    image: bitnamilegacy/minio:2025.7.23-debian-12-r5
+    container_name: ai-docs-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      sh -c "
+      mc alias set local http://minio:9000 \"$$MINIO_ROOT_USER\" \"$$MINIO_ROOT_PASSWORD\" &&
+      mc mb --ignore-existing local/langfuse &&
+      mc ilm rule add --expire-days 30 local/langfuse || true"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+
+  langfuse-clickhouse-ttl:
+    image: clickhouse/clickhouse-server:26.3.62.3
+    container_name: ai-docs-clickhouse-ttl
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      langfuse-web:
+        condition: service_started
+    restart: "no"
+    entrypoint: ["sh", "/ttl.sh"]
+    volumes:
+      - ./langfuse/clickhouse-ttl.sh:/ttl.sh:ro
+      - ./langfuse/clickhouse-ttl.sql:/ttl.sql:ro
+
 volumes:
+  fastembed_cache:
   postgres_data:
   redis_data:
   minio_data:
   qdrant_data:
+  langfuse_postgres_data:
+  clickhouse_data:
