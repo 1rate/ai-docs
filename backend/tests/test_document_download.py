@@ -145,7 +145,7 @@ def test_presigned_url_uses_public_endpoint(monkeypatch) -> None:
         raise AssertionError("presign must not call MinIO to discover the bucket region")
 
     monkeypatch.setattr(minio_storage, "Minio", fake_minio)
-    monkeypatch.setattr(minio_storage.Minio, "_url_open", fail_url_open, raising=False)
+    monkeypatch.setattr(real_minio, "_url_open", fail_url_open)
     minio_storage._presign_client.cache_clear()
     try:
         url = minio_storage.presigned_get_url("k/doc.pdf", 15)

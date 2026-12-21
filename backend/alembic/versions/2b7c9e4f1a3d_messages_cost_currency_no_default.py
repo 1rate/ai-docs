@@ -1,7 +1,7 @@
 """messages cost_currency no default
 
 Revision ID: 2b7c9e4f1a3d
-Revises: 8f3a2c1d4e5b
+Revises: c7f3a1e9d2b4
 Create Date: 2026-12-21 14:00:00.000000
 
 """
