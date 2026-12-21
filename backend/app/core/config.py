@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_JWT_SECRET = "dev-change-me-in-production-min-32-chars"
@@ -25,6 +26,11 @@ class Settings(BaseSettings):
     minio_secret_key: str = "minioadmin"
     minio_bucket: str = "documents"
     minio_secure: bool = False
+    minio_public_endpoint: str = "localhost:9000"
+    minio_public_secure: bool = False
+    minio_region: str = "us-east-1"
+    # MinIO accepts presigned expiries between 1 second and 7 days.
+    download_url_expire_minutes: int = Field(default=15, ge=1, le=10080)
 
     llm_api_base: str = "https://api.openai.com/v1"
     llm_api_key: str = ""

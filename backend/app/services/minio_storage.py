@@ -1,4 +1,5 @@
 import contextlib
+from datetime import timedelta
 from functools import lru_cache
 from typing import BinaryIO, Optional
 
@@ -31,6 +32,28 @@ def get_health_client() -> Minio:
         http_client=urllib3.PoolManager(
             timeout=urllib3.Timeout(connect=3, read=3),
         ),
+    )
+
+
+@lru_cache
+def _presign_client() -> Minio:
+    # Signed against the public endpoint: the signature host must match the request host.
+    # Region is explicit: without it minio-py calls GET /<bucket>?location on the
+    # public endpoint, which the API container cannot reach (it is the browser's address).
+    return Minio(
+        settings.minio_public_endpoint,
+        access_key=settings.minio_access_key,
+        secret_key=settings.minio_secret_key,
+        secure=settings.minio_public_secure,
+        region=settings.minio_region,
+    )
+
+
+def presigned_get_url(storage_key: str, expires_minutes: int) -> str:
+    return _presign_client().presigned_get_object(
+        settings.minio_bucket,
+        storage_key,
+        expires=timedelta(minutes=expires_minutes),
     )
 
 
