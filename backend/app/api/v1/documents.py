@@ -1,9 +1,9 @@
 import asyncio
 import hashlib
 import logging
+import tempfile
 import uuid
 from datetime import date
-from io import BytesIO
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
@@ -29,6 +29,7 @@ from app.schemas.document import (
 from app.services import minio_storage, qdrant_store
 from app.services.cache import bump_index_version
 from app.workers.celery_app import process_document_task
+from app.workers.indexer import lock_document_for_delete, release_document_lock
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -40,6 +41,9 @@ ALLOWED_CONTENT_TYPES = {
     "text/plain",
 }
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024
+VECTOR_CLEANUP_ATTEMPTS = 3
+VECTOR_CLEANUP_RETRY_SECONDS = 0.2
 
 
 @router.post(
@@ -59,50 +63,62 @@ async def upload_document(
             detail=f"Unsupported content type: {mime_type}",
         )
 
-    raw = await file.read(MAX_UPLOAD_BYTES + 1)
-    if not raw:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Empty file",
-        )
-    if len(raw) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File too large (max 20MB)",
-        )
+    # Spool small uploads in memory and larger ones on disk: a 20 MB file must
+    # not sit fully in the API process memory while it is hashed and uploaded.
+    with tempfile.SpooledTemporaryFile(max_size=UPLOAD_CHUNK_BYTES) as spooled:
+        hasher = hashlib.sha256()
+        size = 0
+        while size <= MAX_UPLOAD_BYTES:
+            chunk = await file.read(min(UPLOAD_CHUNK_BYTES, MAX_UPLOAD_BYTES + 1 - size))
+            if not chunk:
+                break
+            spooled.write(chunk)
+            hasher.update(chunk)
+            size += len(chunk)
+        if size == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Empty file",
+            )
+        if size > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="File too large (max 20MB)",
+            )
 
-    file_hash = hashlib.sha256(raw).hexdigest()
-    existing = await db.execute(select(Document).where(Document.file_hash == file_hash))
-    if existing.scalar_one_or_none() is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Document with the same content already exists",
-        )
+        file_hash = hasher.hexdigest()
+        existing = await db.execute(select(Document).where(Document.file_hash == file_hash))
+        if existing.scalar_one_or_none() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Document with the same content already exists",
+            )
 
-    document_id = uuid.uuid4()
-    filename = file.filename or "document"
-    storage_key = f"{document_id}/{filename}"
+        document_id = uuid.uuid4()
+        filename = file.filename or "document"
+        storage_key = f"{document_id}/{filename}"
 
-    try:
-        await asyncio.to_thread(
-            minio_storage.upload_file,
-            storage_key=storage_key,
-            data=BytesIO(raw),
-            length=len(raw),
-            content_type=mime_type,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to store file: {exc.__class__.__name__}",
-        ) from exc
+        spooled.seek(0)
+        try:
+            await asyncio.to_thread(
+                minio_storage.upload_file,
+                storage_key=storage_key,
+                data=spooled,
+                length=size,
+                content_type=mime_type,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to store file: {exc.__class__.__name__}",
+            ) from exc
 
     document = Document(
         id=document_id,
         filename=filename,
         storage_key=storage_key,
         file_hash=file_hash,
-        size_bytes=len(raw),
+        size_bytes=size,
         mime_type=mime_type,
         status=DocumentStatus.pending,
         uploaded_by=admin.id,
@@ -255,19 +271,42 @@ async def delete_document(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
     storage_key = document.storage_key
+    lock = await lock_document_for_delete(document_id)
     try:
-        await qdrant_store.delete_by_document_id(document_id)
-    except Exception as exc:
-        logger.warning("Failed to delete vectors for document %s", document_id, exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Failed to delete document vectors, retry",
-        ) from exc
+        # Re-read under the lock: another request may have deleted the row or
+        # the indexer may have been running between the SELECT and the lock.
+        result = await db.execute(select(Document).where(Document.id == document_id))
+        document = result.scalar_one_or_none()
+        if document is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document not found")
 
-    await db.delete(document)
-    await db.commit()
-    await bump_index_version()
+        await db.delete(document)
+        await db.commit()
+        await bump_index_version()
 
+        await _cleanup_deleted_document(document_id, storage_key)
+    finally:
+        await release_document_lock(lock, document_id)
+
+
+async def _cleanup_deleted_document(document_id: uuid.UUID, storage_key: str) -> None:
+    # The row is committed as deleted, so a vector or file cleanup failure must not
+    # turn the delete into an error: retry vectors briefly and log what is left.
+    for attempt in range(1, VECTOR_CLEANUP_ATTEMPTS + 1):
+        try:
+            await qdrant_store.delete_by_document_id(document_id)
+            break
+        except Exception:
+            if attempt == VECTOR_CLEANUP_ATTEMPTS:
+                logger.error(
+                    "Failed to delete vectors for document %s after %s attempts; "
+                    "orphan vectors remain",
+                    document_id,
+                    attempt,
+                    exc_info=True,
+                )
+            else:
+                await asyncio.sleep(VECTOR_CLEANUP_RETRY_SECONDS)
     try:
         await asyncio.to_thread(minio_storage.delete_file, storage_key)
     except Exception:

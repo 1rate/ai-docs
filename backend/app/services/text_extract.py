@@ -27,11 +27,6 @@ def extract_pages(*, raw: bytes, content_type: str, filename: str) -> list[Extra
     raise ValueError(f"Unsupported file for indexing: {content_type}")
 
 
-def extract_text(*, raw: bytes, content_type: str, filename: str) -> str:
-    pages = extract_pages(raw=raw, content_type=content_type, filename=filename)
-    return "\n".join(page.text.strip() for page in pages if page.text.strip()).strip()
-
-
 def _pages_from_pdf(raw: bytes) -> list[ExtractedPage]:
     reader = PdfReader(BytesIO(raw))
     # Keep blank pages too: their position matters for page_count and for the

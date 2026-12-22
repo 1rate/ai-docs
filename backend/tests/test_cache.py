@@ -283,6 +283,14 @@ async def test_document_delete_bumps_index_version(monkeypatch) -> None:
     def fake_delete_file(_storage_key):
         return None
 
+    async def fake_lock(_document_id):
+        return object()
+
+    async def fake_release(_lock, _document_id):
+        return None
+
+    monkeypatch.setattr(documents, "lock_document_for_delete", fake_lock)
+    monkeypatch.setattr(documents, "release_document_lock", fake_release)
     monkeypatch.setattr(documents, "bump_index_version", fake_bump)
     monkeypatch.setattr(documents.qdrant_store, "delete_by_document_id", fake_delete_vectors)
     monkeypatch.setattr(documents.minio_storage, "delete_file", fake_delete_file)

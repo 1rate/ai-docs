@@ -61,11 +61,24 @@ def check_bucket_exists() -> bool:
     return get_health_client().bucket_exists(settings.minio_bucket)
 
 
+_bucket_ready = False
+
+
 def ensure_bucket() -> None:
+    # Checked once per process: every upload hitting bucket_exists adds a round
+    # trip and a failure mode for a bucket that rarely changes at runtime.
+    global _bucket_ready
+    if _bucket_ready:
+        return
     client = get_minio_client()
     bucket = settings.minio_bucket
     if not client.bucket_exists(bucket):
-        client.make_bucket(bucket)
+        try:
+            client.make_bucket(bucket)
+        except S3Error as exc:
+            if exc.code != "BucketAlreadyOwnedByYou":
+                raise
+    _bucket_ready = True
 
 
 def upload_file(

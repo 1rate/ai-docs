@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 from functools import lru_cache
 from typing import Any, Optional
 from uuid import UUID
@@ -10,6 +11,8 @@ from qdrant_client import AsyncQdrantClient, models
 from app.core.config import settings
 from app.services import cache
 from app.services.sparse_embeddings import embed_sparse_query
+
+logger = logging.getLogger(__name__)
 
 
 @lru_cache
@@ -31,15 +34,57 @@ def _is_legacy_dense_only(collection: models.CollectionInfo) -> bool:
     return not sparse or "bm25" not in sparse
 
 
+def _collection_schema_problem(info: models.CollectionInfo) -> Optional[str]:
+    if _is_legacy_dense_only(info):
+        return "Legacy Qdrant collection schema; drop or rename the collection and reindex"
+    vectors = info.config.params.vectors
+    dense = vectors.get("dense") if isinstance(vectors, dict) else None
+    size = getattr(dense, "size", None)
+    if size is not None and size != settings.embedding_dimensions:
+        return (
+            f"dense vector size {size} does not match configured "
+            f"EMBEDDING_DIMENSIONS={settings.embedding_dimensions}"
+        )
+    return None
+
+
+async def collection_schema_problem() -> Optional[str]:
+    """Describe why the configured collection cannot serve search, or None if it can.
+
+    A missing collection is reported too: on a fresh deployment it is created lazily by
+    the first upload, but admin status must not call documents indexed when the
+    collection search will query does not exist.
+    """
+    client = get_qdrant_client()
+    exists = await client.collection_exists(settings.qdrant_collection)
+    if not exists:
+        return "collection does not exist"
+    info = await client.get_collection(settings.qdrant_collection)
+    return _collection_schema_problem(info)
+
+
+async def warn_if_collection_schema_is_legacy() -> None:
+    try:
+        problem = await collection_schema_problem()
+    except Exception:
+        logger.warning(
+            "Could not verify Qdrant collection %s at startup",
+            settings.qdrant_collection,
+            exc_info=True,
+        )
+        return
+    if problem is not None and problem != "collection does not exist":
+        logger.warning("Qdrant collection %s: %s", settings.qdrant_collection, problem)
+
+
 async def ensure_collection() -> None:
     client = get_qdrant_client()
     exists = await client.collection_exists(settings.qdrant_collection)
     if exists:
         info = await client.get_collection(settings.qdrant_collection)
-        if _is_legacy_dense_only(info):
-            raise RuntimeError(
-                "Legacy Qdrant collection schema; drop or rename the collection and reindex"
-            )
+        problem = _collection_schema_problem(info)
+        if problem is not None:
+            raise RuntimeError(problem)
         return
     await client.create_collection(
         collection_name=settings.qdrant_collection,

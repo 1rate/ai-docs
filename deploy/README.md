@@ -32,6 +32,10 @@ postgres, ClickHouse) и служебные one-shot-job'ы.
 - `LITELLM_MASTER_KEY`: мастер-ключ LiteLLM, его же используют backend как
   `LLM_API_KEY` и `EMBEDDING_API_KEY`.
 - `UPSTREAM_API_BASE`: по умолчанию `https://api.tokenrouter.com/v1`.
+- `EMBEDDING_UPSTREAM_API_BASE` / `EMBEDDING_UPSTREAM_API_KEY`: отдельный
+  upstream для эмбеддингов, если он не совпадает с chat-upstream.
+- `LLM_MODEL` / `EMBEDDING_MODEL`: имена моделей, должны совпадать с `model_name`
+  в `deploy/litellm/config.yaml`.
 - `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`: ключи проекта Langfuse.
   Если оставить пустыми при первом старте, Langfuse создаст проект, но ключи
   нужно затем прописать в `deploy/.env` и перезапустить `api`/`worker`.
@@ -105,11 +109,6 @@ docker compose exec worker celery -A app.workers.celery_app inspect registered
 Имена должны совпадать в обоих местах: при смене модели менять
 `deploy/litellm/config.yaml` и `deploy/.env` (`LLM_MODEL`/`EMBEDDING_MODEL`).
 
-Fallback: в config добавлен только основной deployment. Второй deployment
-(`...-fallback`) добавляется при наличии отдельного ключа/модели
-(`UPSTREAM_FALLBACK_API_KEY`/`UPSTREAM_FALLBACK_MODEL`); без второго
-upstream-ключа fallback выключен.
-
 Embeddings: если upstream не поддерживает `/v1/embeddings` (404/400),
 задать `EMBEDDING_UPSTREAM_API_BASE`/`EMBEDDING_UPSTREAM_API_KEY` для LiteLLM
 и соответствующие `EMBEDDING_API_BASE`/`EMBEDDING_API_KEY` в backend (в compose
@@ -120,17 +119,27 @@ backend уже направлен на LiteLLM `http://litellm:4000/v1`, поэ�
 
 Коллекция Qdrant `document_chunks` (настройка `QDRANT_COLLECTION`) должна иметь
 гибридную схему: именованный вектор `dense` и разреженный `bm25`. Старая
-dense-only коллекция отклоняется с ошибкой:
-`Legacy Qdrant collection schema; drop or rename the collection and reindex`.
+dense-only коллекция (или несовпадение `EMBEDDING_DIMENSIONS`) отклоняется с
+ошибкой `Legacy Qdrant collection schema; drop or rename the collection and reindex`
+(или сообщением о размере вектора). API при старте логирует предупреждение, а
+`GET /admin/index/status` возвращает `collection_problem` с описанием проблемы.
 Перед первым запуском на чистом Qdrant коллекция создаётся автоматически.
-После перехода на гибридную схему (или смены embedding/sparse-модели) нужно
-переиндексировать все документы:
+Для существующего деплоя с dense-only коллекцией:
 
 ```bash
+# 1. Остановить api/worker/beat, удалить старую коллекцию (или сменить QDRANT_COLLECTION)
+curl -X DELETE http://localhost:6333/collections/document_chunks
+cd deploy && docker compose up -d api worker beat
+# 2. Переиндексировать все документы и дождаться пустого items в /admin/index/status
 cd deploy && docker compose exec api python scripts/reindex_all.py
 curl -s -b /tmp/cookies http://localhost:8000/api/v1/admin/index/status
-# ждать пустой список устаревших документов в items
 ```
+
+FastEmbed-модель BM25 (`Qdrant/bm25`) прогревается при старте API и worker; кеш
+хранится в volume `fastembed_cache` (`/tmp/fastembed_cache`). Для офлайн-старта
+без сети положить модель в этот volume заранее или задать
+`FASTEMBED_CACHE_PATH`/`HF_HUB_OFFLINE=1`; при отсутствии модели и сети
+прогрев пишет предупреждение, а первая загрузка/поиск завершится ошибкой.
 
 ## Langfuse: хранение 30 дней
 

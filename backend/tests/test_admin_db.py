@@ -12,7 +12,7 @@ from app.models import Chat, Document, DocumentIndexStatus, Message, User
 from app.models.enums import DocumentStatus, MessageRole, UserRole
 from app.schemas.admin import AdminUserUpdate, ReindexRequest
 from fastapi import HTTPException
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -112,6 +112,40 @@ async def test_last_active_admin_cannot_be_demoted_or_deactivated(session_factor
             admin_id, AdminUserUpdate(is_active=False), db=session, _=admin_user
         )
         assert result.is_active is False
+
+
+@pytest.mark.asyncio
+async def test_concurrent_demotion_of_last_admin_keeps_one_admin(session_factory) -> None:
+    import asyncio
+
+    async with session_factory() as session:
+        first = _user(UserRole.admin)
+        second = _user(UserRole.admin)
+        session.add_all([first, second])
+        await session.commit()
+        first_id, second_id = first.id, second.id
+
+    async def demote(target_id: uuid.UUID, actor_id: uuid.UUID) -> int:
+        async with session_factory() as session:
+            actor = await session.get(User, actor_id)
+            try:
+                await admin.update_user(
+                    target_id, AdminUserUpdate(role=UserRole.user), db=session, _=actor
+                )
+                return 200
+            except HTTPException as exc:
+                return exc.status_code
+
+    results = await asyncio.gather(demote(first_id, second_id), demote(second_id, first_id))
+
+    assert sorted(results) == [200, 409]
+    async with session_factory() as session:
+        remaining = await session.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(User.role == UserRole.admin, User.is_active.is_(True))
+        )
+        assert remaining == 1
 
 
 @pytest.mark.asyncio
@@ -321,9 +355,11 @@ async def test_costs_defaults_to_last_30_days(session_factory) -> None:
 
 
 @pytest.mark.asyncio
-async def test_index_status_uses_only_current_row_not_history(
-    session_factory,
-) -> None:
+async def test_index_status_uses_only_current_row_not_history(session_factory, monkeypatch) -> None:
+    async def fake_collection_problem():
+        return None
+
+    monkeypatch.setattr(admin.qdrant_store, "collection_schema_problem", fake_collection_problem)
     async with session_factory() as session:
         admin_user = _user(UserRole.admin)
         session.add(admin_user)
@@ -371,8 +407,12 @@ async def test_index_status_uses_only_current_row_not_history(
 
 @pytest.mark.asyncio
 async def test_index_status_reports_missing_and_old_model_and_all_current(
-    session_factory,
+    session_factory, monkeypatch
 ) -> None:
+    async def fake_collection_problem():
+        return None
+
+    monkeypatch.setattr(admin.qdrant_store, "collection_schema_problem", fake_collection_problem)
     async with session_factory() as session:
         admin_user = _user(UserRole.admin)
         session.add(admin_user)
@@ -461,15 +501,11 @@ async def test_reindex_does_not_change_status_until_task_runs(session_factory, m
     scheduled: list[str] = []
     monkeypatch.setattr(
         admin,
-        "process_document_task",
+        "reindex_documents_task",
         type(
             "Task",
             (),
-            {
-                "delay": staticmethod(
-                    lambda document_id, force=False: scheduled.append((document_id, force))
-                )
-            },
+            {"delay": staticmethod(lambda document_ids: scheduled.extend(document_ids))},
         )(),
     )
 
@@ -488,7 +524,7 @@ async def test_reindex_does_not_change_status_until_task_runs(session_factory, m
         )
 
     assert response.scheduled == [document_id]
-    assert scheduled == [(str(document_id), True)]
+    assert scheduled == [str(document_id)]
 
     async with session_factory() as session:
         stored = await session.get(Document, document_id)

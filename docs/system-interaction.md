@@ -8,14 +8,15 @@
 
 | Роль | Возможности |
 |------|-------------|
-| `user` | Свои чаты и сообщения (когда чат будет). |
-| `admin` | Всё, что `user`, плюс загрузка / список / удаление документов и статусы индексации. |
+| `user` | Свои чаты и сообщения. |
+| `admin` | Всё, что `user`, плюс загрузка / список / удаление документов, скачивание и admin API. |
 
-Auth (как сделано):
+Auth:
 
-- login → access JWT (короткий) + refresh (hash в Postgres);
-- httpOnly cookies + опционально JSON/Bearer;
-- refresh с ротацией; logout → revoke refresh + blacklist access `jti` в Redis.
+- login → access JWT (15 минут) в JSON и httpOnly cookie + refresh (7 дней, hash в Postgres, только httpOnly cookie);
+- access также принимается как `Authorization: Bearer`;
+- refresh с ротацией; на повтор отозванного refresh отзывается вся цепочка (кроме окна 10 секунд);
+- logout → revoke refresh + blacklist access `jti` в Redis + очистка cookies.
 
 Правила:
 
@@ -74,9 +75,9 @@ flowchart LR
 - **Postgres** — пользователи, сессии refresh, документы, текст чанков, чаты;
 - **Qdrant** — вектора и поиск;
 - **MinIO** — файлы;
-- **Redis** — очередь индексации + blacklist access + rate limit;
-- **Worker** — парсинг → чанки → embed → PG + Qdrant;
-- **LLM** — сейчас HTTP API; позже через LiteLLM (OpenAI/Ollama/…).
+- **Redis** — брокер Celery, blacklist access, rate limit, кеш эмбеддингов и поиска;
+- **Worker** — Celery-воркер: парсинг → чанки → embed → PG + Qdrant;
+- **LiteLLM** — шлюз к LLM/embedding-провайдерам (OpenAI-совместимый API).
 
 ---
 
@@ -92,7 +93,7 @@ sequenceDiagram
   C->>API: POST /auth/login
   API->>PG: проверить user + password hash
   API->>PG: сохранить refresh token hash
-  API-->>C: access + refresh (cookies + JSON)
+  API-->>C: access (JSON + httpOnly cookie), refresh (httpOnly cookie)
 
   C->>API: запрос с access cookie / Bearer
   API->>API: проверить JWT + jti не в blacklist
@@ -126,18 +127,16 @@ sequenceDiagram
   A->>API: POST /documents
   API->>S3: put file
   API->>PG: document pending
-  API->>RD: enqueue document_id
+  API->>RD: Celery task documents.process
   API-->>A: 202 pending
 
-  W->>RD: brpop job
+  W->>RD: consume task documents.process
   W->>PG: status=processing
   W->>S3: get file
   W->>W: extract → chunk
-  Note over W: позже Presidio на тексте
-  W->>EMB: embeddings
-  Note over EMB: позже LiteLLM
+  W->>EMB: embeddings (через LiteLLM)
   W->>PG: сохранить текст чанков
-  W->>QD: upsert vectors + payload
+  W->>QD: upsert vectors + payload (dense + bm25)
   W->>PG: status=ready
 ```
 
@@ -154,9 +153,9 @@ sequenceDiagram
   participant S3 as MinIO
 
   A->>API: DELETE /documents/{id}
-  API->>QD: delete points by document_id
-  API->>PG: delete document cascade chunks
-  API->>S3: delete file
+  API->>PG: advisory lock + delete document cascade chunks + commit
+  API->>QD: delete points by document_id (best-effort, retries)
+  API->>S3: delete file (best-effort)
   API-->>A: 204
 ```
 
@@ -180,11 +179,12 @@ sequenceDiagram
   API->>EMB: embed question
   API->>QD: top-k similar chunks
   Note over API: позже Presidio / LangGraph
-  API->>LLM: system + context + history
+  API->>LLM: system + context + history (через LiteLLM)
   LLM-->>LF: trace generation
-  LLM-->>API: answer
-  API->>PG: save assistant + sources
-  API-->>C: answer + sources
+  LLM-->>API: streamed tokens
+  API-->>C: SSE token events
+  API->>PG: save assistant + citations on done
+  API-->>C: done event
 ```
 
 ---
@@ -195,9 +195,13 @@ sequenceDiagram
 |----------|:----:|:-----:|--------|
 | `POST /auth/register\|login\|refresh\|logout` | ✓ | ✓ | есть |
 | `GET /auth/me` | ✓ | ✓ | есть |
-| `POST/GET/DELETE /documents` | — | ✓ | есть |
+| `POST/GET/PATCH/DELETE /documents` | — | ✓ | есть |
+| `GET /documents/{id}/download` | ✓ (процитированный в своих чатах) | ✓ | есть |
 | `POST/GET/PATCH/DELETE /chats` | ✓ (свои) | ✓ (свои) | есть |
 | `GET/POST /chats/{id}/messages` | ✓ (свои) | ✓ (свои) | есть |
+| `POST /chats/{id}/messages/{message_id}/regenerate` | ✓ (свои) | ✓ (свои) | есть |
+| `GET/PATCH /admin/users\|stats\|stats/costs\|index/status` | — | ✓ | есть |
+| `POST /admin/reindex` | — | ✓ | есть |
 | `GET /health` | публично | публично | есть |
 
 ---
@@ -208,7 +212,8 @@ sequenceDiagram
 
 - login/refresh/logout с `credentials: 'include'` (cookies);
 - UI чата и (admin) документов;
-- опрос статуса индексации или SSE позже;
+- опрос статуса индексации или SSE для статуса позже;
+- поток ответов чата: SSE (`token` → `citation` → `done` / `error`);
 - OpenAPI: живой `/openapi.json` или снимок на Pages [`api/`](./api/).
 
 Фронт не ходит в Postgres / Qdrant / MinIO / Redis / LLM напрямую.

@@ -83,3 +83,22 @@ async def test_parallel_indexing_of_one_document_runs_once(test_engine, monkeypa
     async with session_factory() as db:
         refreshed = await db.get(Document, document.id)
         assert refreshed.status == DocumentStatus.ready
+
+
+@pytest.mark.asyncio
+async def test_delete_waits_for_running_indexer_lock(test_engine, monkeypatch) -> None:
+    doc_id = uuid.uuid4()
+    monkeypatch.setattr(indexer, "engine", test_engine)
+    held = await indexer._try_advisory_lock(doc_id)
+    assert held is not None
+    try:
+        delete_lock = asyncio.create_task(indexer.lock_document_for_delete(doc_id))
+        await asyncio.sleep(0.1)
+        assert not delete_lock.done()  # waits while the indexer owns the document
+        await indexer._release_advisory_lock(held, doc_id)
+        held = None
+        acquired = await asyncio.wait_for(delete_lock, timeout=5)
+        await indexer.release_document_lock(acquired, doc_id)
+    finally:
+        if held is not None:
+            await indexer._release_advisory_lock(held, doc_id)

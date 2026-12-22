@@ -162,9 +162,8 @@ async def _mark_index_current(db: AsyncSession, document: Document, *, chunk_cou
     # Current-index pointer: exactly one current index per document, so search
     # can tell which vector copy is live before an atomic rebuild swaps it in,
     # and maintenance can spot copies left behind by a model change. Other
-    # collections of the same document stop being current here.
-    # Writer-only for now: nothing reads DocumentIndexStatus yet. Keeping the
-    # writer from day one avoids a hole in index history.
+    # collections of the same document stop being current here. Read by
+    # /admin/index/status and by the worker's reindex-failure check.
     result = await db.execute(
         select(DocumentIndexStatus).where(DocumentIndexStatus.document_id == document.id)
     )

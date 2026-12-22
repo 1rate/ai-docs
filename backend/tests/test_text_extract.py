@@ -2,12 +2,17 @@ from io import BytesIO
 from zipfile import BadZipFile
 
 import pytest
-from app.services.text_extract import extract_pages, extract_text
+from app.services.text_extract import extract_pages
 from docx import Document as DocxDocument
 from docx.opc.exceptions import PackageNotFoundError
 from pypdf.errors import PdfReadError
 
 DOCX_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def extract_text(*, raw: bytes, content_type: str, filename: str) -> str:
+    pages = extract_pages(raw=raw, content_type=content_type, filename=filename)
+    return "\n".join(page.text.strip() for page in pages if page.text.strip()).strip()
 
 
 def test_extract_text_includes_docx_table_cells() -> None:

@@ -1,6 +1,22 @@
 import pytest
-from app.services.chunking import split_pages, split_text
+from app.services.chunking import split_pages
 from app.services.text_extract import ExtractedPage
+
+
+def split_text(
+    text: str,
+    *,
+    chunk_size: int | None = None,
+    chunk_overlap: int | None = None,
+) -> list[str]:
+    return [
+        chunk.content
+        for chunk in split_pages(
+            [ExtractedPage(text=text)],
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+        )
+    ]
 
 
 def test_split_text_empty() -> None:

@@ -1,10 +1,14 @@
 import asyncio
+import logging
 from collections.abc import Coroutine
 from typing import Any
 
 from celery import Celery
+from celery.signals import worker_ready
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
 
 celery_app = Celery("ai_docs", broker=settings.redis_url, backend=settings.redis_url)
 celery_app.conf.update(
@@ -51,3 +55,24 @@ def requeue_stale_task() -> int:
     from app.workers.indexer import requeue_stale_async
 
     return run_async(requeue_stale_async())
+
+
+@celery_app.task(name="documents.reindex")
+def reindex_documents_task(document_ids: list[str]) -> None:
+    # One broker publish from the API: either the whole batch is accepted or the
+    # API gets a 503 and nothing is scheduled.
+    for document_id in document_ids:
+        process_document_task.delay(document_id, force=True)
+
+
+@worker_ready.connect
+def _warmup_sparse_model(**_kwargs: Any) -> None:
+    from app.services import sparse_embeddings
+
+    try:
+        sparse_embeddings.warmup()
+    except Exception:
+        logger.warning(
+            "FastEmbed warmup failed; the sparse model will be loaded on first use",
+            exc_info=True,
+        )

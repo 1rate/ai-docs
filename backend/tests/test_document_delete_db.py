@@ -51,6 +51,14 @@ async def test_delete_document_keeps_citation_with_null_references(
     def fake_minio(_storage_key):
         return None
 
+    async def fake_lock(_document_id):
+        return object()
+
+    async def fake_release(_lock, _document_id):
+        return None
+
+    monkeypatch.setattr(documents, "lock_document_for_delete", fake_lock)
+    monkeypatch.setattr(documents, "release_document_lock", fake_release)
     monkeypatch.setattr(documents.qdrant_store, "delete_by_document_id", fake_qdrant)
     monkeypatch.setattr(documents.minio_storage, "delete_file", fake_minio)
 

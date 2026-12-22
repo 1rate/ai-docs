@@ -27,7 +27,7 @@ from app.services.llm import (
     complete_legal_answer,
     stream_legal_answer,
 )
-from app.services.stream_json import extract_answer_deltas
+from app.services.stream_json import AnswerDeltaExtractor
 
 SYSTEM_PROMPT = """\
 Ты юридический ассистент. Отвечай только на основе переданного контекста \
@@ -342,8 +342,7 @@ async def _stream_answer_inner(
         exclude_parent_message_id=exclude_parent_message_id,
     )
 
-    buffer = ""
-    state: dict[str, Any] = {}
+    extractor = AnswerDeltaExtractor()
     done: Optional[StreamDone] = None
     async for item in stream_legal_answer(
         system_prompt=SYSTEM_PROMPT,
@@ -352,12 +351,11 @@ async def _stream_answer_inner(
         if isinstance(item, StreamDone):
             done = item
             continue
-        buffer += item.content
-        for delta in extract_answer_deltas(buffer, state):
+        for delta in extractor.feed(item.content):
             yield "token", delta
 
     assert done is not None, "stream_legal_answer ended without StreamDone"
-    raw_content = buffer
+    raw_content = extractor.raw_text
     try:
         legal_answer = LegalAnswer.model_validate_json(raw_content)
     except Exception:

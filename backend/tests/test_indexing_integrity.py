@@ -33,7 +33,11 @@ def _hybrid_collection_info():
     return SimpleNamespace(
         config=SimpleNamespace(
             params=SimpleNamespace(
-                vectors={"dense": models.VectorParams(size=3, distance=models.Distance.COSINE)},
+                vectors={
+                    "dense": models.VectorParams(
+                        size=settings.embedding_dimensions, distance=models.Distance.COSINE
+                    )
+                },
                 sparse_vectors={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)},
             )
         )
@@ -628,6 +632,48 @@ async def test_ensure_collection_rejects_legacy_dense_only_schema(monkeypatch) -
         match="Legacy Qdrant collection schema; drop or rename the collection and reindex",
     ):
         await qdrant_store.ensure_collection()
+
+
+@pytest.mark.asyncio
+async def test_collection_schema_problem_reports_missing_and_dimension_mismatch(
+    monkeypatch,
+) -> None:
+    client = FakeQdrantClient([], exists=False)
+    monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)
+    assert await qdrant_store.collection_schema_problem() == "collection does not exist"
+
+    wrong_size = SimpleNamespace(
+        config=SimpleNamespace(
+            params=SimpleNamespace(
+                vectors={"dense": models.VectorParams(size=3, distance=models.Distance.COSINE)},
+                sparse_vectors={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)},
+            )
+        )
+    )
+    client = FakeQdrantClient([], exists=True, info=wrong_size)
+    monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)
+    problem = await qdrant_store.collection_schema_problem()
+    assert problem is not None
+    assert "dense vector size 3" in problem
+
+
+@pytest.mark.asyncio
+async def test_startup_warns_on_legacy_collection_schema(monkeypatch, caplog) -> None:
+    legacy_info = SimpleNamespace(
+        config=SimpleNamespace(
+            params=SimpleNamespace(
+                vectors=models.VectorParams(size=3, distance=models.Distance.COSINE),
+                sparse_vectors=None,
+            )
+        )
+    )
+    client = FakeQdrantClient([], exists=True, info=legacy_info)
+    monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)
+
+    with caplog.at_level("WARNING", logger=qdrant_store.logger.name):
+        await qdrant_store.warn_if_collection_schema_is_legacy()
+
+    assert "Legacy Qdrant collection schema" in caplog.text
 
 
 @pytest.mark.asyncio

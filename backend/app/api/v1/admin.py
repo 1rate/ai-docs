@@ -29,7 +29,8 @@ from app.schemas.admin import (
     UserListResponse,
 )
 from app.schemas.user import UserRead
-from app.workers.celery_app import process_document_task
+from app.services import qdrant_store
+from app.workers.celery_app import reindex_documents_task
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -82,13 +83,14 @@ async def update_user(
     if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
-    # Explicit is_active=null is not a valid state; ignore it and keep the current value.
-    updates = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+    # The schema rejects explicit null, so every set field is a real update.
+    updates = body.model_dump(exclude_unset=True)
     admins = (
         (
             await db.execute(
                 select(User)
                 .where(User.role == UserRole.admin, User.is_active.is_(True))
+                .order_by(User.id)
                 .with_for_update()
             )
         )
@@ -305,10 +307,17 @@ async def get_index_status(
             )
         )
 
+    try:
+        collection_problem = await qdrant_store.collection_schema_problem()
+    except Exception:
+        logger.warning("Could not verify Qdrant collection schema", exc_info=True)
+        collection_problem = "could not verify collection schema"
+
     return AdminIndexStatus(
         current_model=settings.embedding_model,
         current_sparse_model=settings.sparse_model,
         current_collection=settings.qdrant_collection,
+        collection_problem=collection_problem,
         items=items,
         total=len(items),
     )
@@ -335,12 +344,10 @@ async def reindex_documents(
             detail={"missing_document_ids": missing},
         )
 
-    scheduled: list[uuid.UUID] = []
     try:
-        for document_id in body.document_ids:
-            # force: a ready document is skipped by the worker unless asked explicitly.
-            process_document_task.delay(str(document_id), force=True)
-            scheduled.append(document_id)
+        # One publish: either every id is queued or nothing is scheduled and the client
+        # gets 503, instead of a partial batch that looks failed.
+        reindex_documents_task.delay([str(document_id) for document_id in body.document_ids])
     except Exception as exc:
         logger.warning("Failed to enqueue reindex tasks", exc_info=True)
         raise HTTPException(
@@ -348,4 +355,4 @@ async def reindex_documents(
             detail="Indexing queue unavailable",
         ) from exc
 
-    return ReindexResponse(scheduled=scheduled)
+    return ReindexResponse(scheduled=list(body.document_ids))

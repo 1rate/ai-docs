@@ -20,16 +20,14 @@ def test_reindex_all_forces_ready_documents(monkeypatch) -> None:
     async def fake_document_ids():
         return [str(document_id) for document_id in ids]
 
-    scheduled: list[tuple[str, bool]] = []
+    scheduled: list[list[str]] = []
     monkeypatch.setattr(module, "_document_ids", fake_document_ids)
     monkeypatch.setattr(
         module,
-        "process_document_task",
-        SimpleNamespace(
-            delay=lambda document_id, force=False: scheduled.append((document_id, force))
-        ),
+        "reindex_documents_task",
+        SimpleNamespace(delay=lambda document_ids: scheduled.append(list(document_ids))),
     )
 
     module.main()
 
-    assert scheduled == [(str(ids[0]), True), (str(ids[1]), True)]
+    assert scheduled == [[str(ids[0]), str(ids[1])]]

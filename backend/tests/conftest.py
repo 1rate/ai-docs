@@ -224,7 +224,9 @@ class StatementSession:
             # Stable multi-pass sort, last key first; NULLS LAST handled by
             # partitioning Nones to the end regardless of direction.
             for element in reversed(elements):
-                expr = element.element
+                # ORDER BY User.id arrives as an AnnotatedColumn, wrapped columns
+                # (UnaryExpression) expose .element; plain columns are themselves.
+                expr = getattr(element, "element", element)
                 while hasattr(expr, "element"):
                     expr = expr.element
                 column = getattr(expr, "key", None) or getattr(expr, "name", None)

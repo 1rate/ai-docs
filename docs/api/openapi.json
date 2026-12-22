@@ -1366,6 +1366,17 @@
             "type": "string",
             "title": "Current Collection"
           },
+          "collection_problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection Problem"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/IndexStatusItem"

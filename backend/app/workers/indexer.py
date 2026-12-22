@@ -55,6 +55,36 @@ async def _try_advisory_lock(document_id: uuid.UUID) -> Optional[AsyncConnection
     return conn
 
 
+async def lock_document_for_delete(document_id: uuid.UUID) -> AsyncConnection:
+    """Wait until no indexing run owns the document, then take the lock.
+
+    Used by document deletion: the lock is held until the DB row is gone, so an
+    indexing run started earlier cannot write chunks after the vectors are deleted.
+    """
+    conn = await engine.connect()
+    acquired = False
+    try:
+        acquired = bool(
+            await conn.scalar(
+                text("SELECT pg_advisory_lock(hashtext(:doc_id))"),
+                {"doc_id": str(document_id)},
+            )
+        )
+        await conn.commit()
+    except BaseException:
+        if acquired:
+            with suppress(Exception):
+                await conn.execute(
+                    text("SELECT pg_advisory_unlock(hashtext(:doc_id))"),
+                    {"doc_id": str(document_id)},
+                )
+                await conn.commit()
+            await conn.invalidate()
+        await conn.close()
+        raise
+    return conn
+
+
 async def _release_advisory_lock(conn: AsyncConnection, document_id: uuid.UUID) -> None:
     try:
         await conn.execute(
@@ -69,6 +99,9 @@ async def _release_advisory_lock(conn: AsyncConnection, document_id: uuid.UUID) 
         await conn.invalidate()
     finally:
         await conn.close()
+
+
+release_document_lock = _release_advisory_lock
 
 
 async def _has_current_index(db: AsyncSession, document_id: uuid.UUID) -> bool:

@@ -141,11 +141,15 @@ services:
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-litellm-master}
       UPSTREAM_API_BASE: ${UPSTREAM_API_BASE:-https://api.tokenrouter.com/v1}
       UPSTREAM_API_KEY: ${UPSTREAM_API_KEY:-}
-      UPSTREAM_FALLBACK_API_KEY: ${UPSTREAM_FALLBACK_API_KEY:-}
-      UPSTREAM_FALLBACK_MODEL: ${UPSTREAM_FALLBACK_MODEL:-}
       # Default to the chat upstream; override when embeddings live elsewhere.
       EMBEDDING_UPSTREAM_API_BASE: ${EMBEDDING_UPSTREAM_API_BASE:-${UPSTREAM_API_BASE:-https://api.tokenrouter.com/v1}}
       EMBEDDING_UPSTREAM_API_KEY: ${EMBEDDING_UPSTREAM_API_KEY:-${UPSTREAM_API_KEY:-}}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:4000/health/liveliness', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
 
   api:
     build: ../backend
@@ -168,7 +172,7 @@ services:
       minio:
         condition: service_healthy
       litellm:
-        condition: service_started
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')\""]
       interval: 10s
@@ -270,11 +274,20 @@ services:
     depends_on:
       minio:
         condition: service_healthy
+    # Only "lifecycle configuration already exists" is ignorable so a repeated
+    # start does not fail; retention errors must fail the job.
     entrypoint: >
       sh -c "
-      mc alias set local http://minio:9000 \"$$MINIO_ROOT_USER\" \"$$MINIO_ROOT_PASSWORD\" &&
-      mc mb --ignore-existing local/langfuse &&
-      mc ilm rule add --expire-days 30 local/langfuse || true"
+      set -e;
+      mc alias set local http://minio:9000 \"$$MINIO_ROOT_USER\" \"$$MINIO_ROOT_PASSWORD\";
+      mc mb --ignore-existing local/langfuse;
+      if mc ilm rule ls --json local/langfuse | grep -q '\"Days\":30'; then
+        exit 0;
+      fi;
+      out=$$(mc ilm rule add --expire-days 30 local/langfuse 2>&1) && exit 0;
+      echo \"$$out\" >&2;
+      echo \"$$out\" | grep -qi 'already exists' && exit 0;
+      exit 1"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}

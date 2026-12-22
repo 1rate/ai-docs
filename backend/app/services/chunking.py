@@ -92,9 +92,8 @@ def split_pages(
     chunk_size: Optional[int] = None,
     chunk_overlap: Optional[int] = None,
 ) -> list[TextChunk]:
-    # Chunks never cross page/heading boundaries (unlike main's global
-    # split_text): provenance stays exact, but segment tails can be small
-    # chunks and overlap is not carried across a boundary.
+    # Chunks never cross page/heading boundaries: provenance stays exact, but
+    # segment tails can be small chunks and overlap is not carried across a boundary.
     size = chunk_size if chunk_size is not None else settings.chunk_size
     overlap = chunk_overlap if chunk_overlap is not None else settings.chunk_overlap
     if size <= 0:
@@ -130,19 +129,3 @@ def split_pages(
                 break
             start = end - overlap
     return chunks
-
-
-def split_text(
-    text: str,
-    *,
-    chunk_size: Optional[int] = None,
-    chunk_overlap: Optional[int] = None,
-) -> list[str]:
-    return [
-        chunk.content
-        for chunk in split_pages(
-            [ExtractedPage(text=text)],
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
-    ]

@@ -6,7 +6,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.db.session import AsyncSessionLocal
 from app.models.document import Document
-from app.workers.celery_app import process_document_task
+from app.workers.celery_app import reindex_documents_task
 from sqlalchemy import select
 
 
@@ -18,9 +18,9 @@ async def _document_ids() -> list[str]:
 
 def main() -> None:
     document_ids = asyncio.run(_document_ids())
-    for document_id in document_ids:
+    if document_ids:
         # force: ready documents are skipped by the worker unless asked explicitly.
-        process_document_task.delay(document_id, force=True)
+        reindex_documents_task.delay(document_ids)
     print(f"Scheduled reindex for {len(document_ids)} documents")
 
 

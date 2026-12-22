@@ -98,12 +98,12 @@ class _FakeDb:
 def _enqueue_fake(monkeypatch, calls=None, *, error=False):
     calls = calls if calls is not None else []
 
-    def delay(document_id, force=False):
-        calls.append((document_id, force))
+    def delay(document_ids):
+        calls.append(list(document_ids))
         if error:
             raise ConnectionError("broker down")
 
-    monkeypatch.setattr(admin, "process_document_task", SimpleNamespace(delay=delay))
+    monkeypatch.setattr(admin, "reindex_documents_task", SimpleNamespace(delay=delay))
     return calls
 
 
@@ -287,7 +287,7 @@ async def test_admin_reindex_enqueues_each_document(monkeypatch) -> None:
     )
 
     assert response.scheduled == [d.id for d in documents]
-    assert calls == [(str(d.id), True) for d in documents]
+    assert calls == [[str(d.id) for d in documents]]
     assert all(d.status == DocumentStatus.ready for d in documents)
 
 
@@ -331,12 +331,40 @@ async def test_admin_reindex_broker_error_is_503_and_keeps_status(monkeypatch) -
     assert exc.value.status_code == 503
     assert exc.value.detail == "Indexing queue unavailable"
     assert document.status == DocumentStatus.pending
-    assert calls == [(str(document.id), True)]
+    assert calls == [[str(document.id)]]
 
 
 @pytest.mark.asyncio
-async def test_admin_index_status_flags_stale_model_and_missing_row() -> None:
+async def test_admin_patch_rejects_explicit_null() -> None:
+    for payload in ({"is_active": None}, {"role": None}):
+        with pytest.raises(ValidationError):
+            admin.AdminUserUpdate.model_validate(payload)
+
+
+@pytest.mark.asyncio
+async def test_admin_reindex_publishes_one_batch(monkeypatch) -> None:
+    calls = _enqueue_fake(monkeypatch)
     admin_user = _user(email="admin@example.com")
+    documents = [_document(), _document()]
+    db = StatementSession({Document: documents})
+
+    await admin.reindex_documents(
+        admin.ReindexRequest(document_ids=[d.id for d in documents]),
+        db=db,
+        _=admin_user,
+    )
+
+    assert calls == [[str(d.id) for d in documents]]
+
+
+@pytest.mark.asyncio
+async def test_admin_index_status_flags_stale_model_and_missing_row(monkeypatch) -> None:
+    admin_user = _user(email="admin@example.com")
+
+    async def fake_collection_problem():
+        return None
+
+    monkeypatch.setattr(admin.qdrant_store, "collection_schema_problem", fake_collection_problem)
     current_doc = _document(filename="current.pdf")
     stale_doc = _document(filename="stale.pdf", error_message="reindex failed")
     missing_doc = _document(
@@ -377,6 +405,7 @@ async def test_admin_index_status_flags_stale_model_and_missing_row() -> None:
     assert response.current_model == settings.embedding_model
     assert response.current_sparse_model == settings.sparse_model
     assert response.current_collection == settings.qdrant_collection
+    assert response.collection_problem is None
     assert response.total == 2
     by_id = {item.document_id: item for item in response.items}
     assert set(by_id) == {stale_doc.id, missing_doc.id}
@@ -389,6 +418,24 @@ async def test_admin_index_status_flags_stale_model_and_missing_row() -> None:
     assert by_id[missing_doc.id].chunk_count == 0
     assert by_id[missing_doc.id].indexed_at is None
     assert by_id[missing_doc.id].error_message == "none"
+
+
+@pytest.mark.asyncio
+async def test_admin_index_status_reports_collection_schema_problem(monkeypatch) -> None:
+    admin_user = _user(email="admin@example.com")
+    db = _FakeDb(lambda _statement: _Result(all_rows=[]))
+
+    async def fake_collection_problem():
+        return "Legacy Qdrant collection schema; drop or rename the collection and reindex"
+
+    monkeypatch.setattr(admin.qdrant_store, "collection_schema_problem", fake_collection_problem)
+
+    response = await admin.get_index_status(db=db, _=admin_user)
+
+    assert response.collection_problem == (
+        "Legacy Qdrant collection schema; drop or rename the collection and reindex"
+    )
+    assert response.total == 0
 
 
 @pytest.mark.asyncio

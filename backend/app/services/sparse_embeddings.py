@@ -17,6 +17,15 @@ def _get_model() -> SparseTextEmbedding:
     )
 
 
+def warmup() -> None:
+    """Load the sparse model and run one tiny embedding at startup.
+
+    Downloads the model into FASTEMBED_CACHE_PATH once (e.g. the shared compose
+    volume) instead of paying for it on the first upload or search.
+    """
+    list(_get_model().embed(["warmup"]))
+
+
 def _embed_documents_sync(texts: list[str]) -> list[models.SparseVector]:
     return [
         models.SparseVector(indices=vector.indices.tolist(), values=vector.values.tolist())
