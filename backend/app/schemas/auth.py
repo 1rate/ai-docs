@@ -2,6 +2,8 @@ from datetime import datetime
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
+from app.core.security import password_within_bcrypt_limit as _within_bcrypt_limit
+
 
 class RegisterRequest(BaseModel):
     email: EmailStr
@@ -12,7 +14,7 @@ class RegisterRequest(BaseModel):
     @field_validator("password")
     @classmethod
     def password_within_bcrypt_limit(cls, value: str) -> str:
-        if len(value.encode("utf-8")) > 72:
+        if not _within_bcrypt_limit(value):
             raise ValueError("Password must be at most 72 bytes")
         return value
 
@@ -20,6 +22,13 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+
+    @field_validator("password")
+    @classmethod
+    def password_within_bcrypt_limit(cls, value: str) -> str:
+        if not _within_bcrypt_limit(value):
+            raise ValueError("Password must be at most 72 bytes")
+        return value
 
 
 class TokenResponse(BaseModel):

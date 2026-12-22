@@ -8,7 +8,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import func, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_admin, get_current_user, rate_limit_document_upload
@@ -46,6 +46,13 @@ VECTOR_CLEANUP_ATTEMPTS = 3
 VECTOR_CLEANUP_RETRY_SECONDS = 0.2
 
 
+async def _delete_orphaned_upload(storage_key: str) -> None:
+    try:
+        await asyncio.to_thread(minio_storage.delete_file, storage_key)
+    except Exception:
+        logger.warning("Failed to delete orphaned upload %s", storage_key, exc_info=True)
+
+
 @router.post(
     "",
     response_model=DocumentUploadResponse,
@@ -56,7 +63,7 @@ async def upload_document(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(rate_limit_document_upload),
 ) -> DocumentUploadResponse:
-    mime_type = file.content_type or "application/octet-stream"
+    mime_type = (file.content_type or "application/octet-stream").split(";", 1)[0].strip().lower()
     if mime_type not in ALLOWED_CONTENT_TYPES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -95,7 +102,19 @@ async def upload_document(
             )
 
         document_id = uuid.uuid4()
-        filename = file.filename or "document"
+        filename = (file.filename or "document").replace("\\", "/").rsplit("/", 1)[
+            -1
+        ].strip() or "document"
+        if "\x00" in filename or any(ord(ch) < 32 for ch in filename):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid filename",
+            )
+        if len(filename) > 500:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Filename too long (max 500 characters)",
+            )
         storage_key = f"{document_id}/{filename}"
 
         spooled.seek(0)
@@ -128,14 +147,19 @@ async def upload_document(
         await db.commit()
     except IntegrityError:
         await db.rollback()
-        try:
-            await asyncio.to_thread(minio_storage.delete_file, storage_key)
-        except Exception:
-            logger.warning("Failed to delete orphaned upload %s", storage_key, exc_info=True)
+        await _delete_orphaned_upload(storage_key)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Document with the same content already exists",
         ) from None
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        await _delete_orphaned_upload(storage_key)
+        logger.warning("Failed to persist document %s", document_id, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to store document metadata",
+        ) from exc
     await db.refresh(document)
 
     try:
@@ -283,10 +307,10 @@ async def delete_document(
         await db.delete(document)
         await db.commit()
         await bump_index_version()
-
-        await _cleanup_deleted_document(document_id, storage_key)
     finally:
         await release_document_lock(lock, document_id)
+
+    await _cleanup_deleted_document(document_id, storage_key)
 
 
 async def _cleanup_deleted_document(document_id: uuid.UUID, storage_key: str) -> None:
@@ -307,7 +331,17 @@ async def _cleanup_deleted_document(document_id: uuid.UUID, storage_key: str) ->
                 )
             else:
                 await asyncio.sleep(VECTOR_CLEANUP_RETRY_SECONDS)
-    try:
-        await asyncio.to_thread(minio_storage.delete_file, storage_key)
-    except Exception:
-        logger.warning("Failed to delete file for document %s", document_id, exc_info=True)
+    for attempt in range(1, VECTOR_CLEANUP_ATTEMPTS + 1):
+        try:
+            await asyncio.to_thread(minio_storage.delete_file, storage_key)
+            break
+        except Exception:
+            if attempt == VECTOR_CLEANUP_ATTEMPTS:
+                logger.error(
+                    "Failed to delete file for document %s after %s attempts; orphan file remains",
+                    document_id,
+                    attempt,
+                    exc_info=True,
+                )
+            else:
+                await asyncio.sleep(VECTOR_CLEANUP_RETRY_SECONDS)

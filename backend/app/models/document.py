@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -22,6 +23,7 @@ from app.models.enums import DocumentStatus
 
 class Document(Base):
     __tablename__ = "documents"
+    __table_args__ = (Index("idx_documents_doc_date", "doc_date"),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -43,7 +45,7 @@ class Document(Base):
 
     doc_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     doc_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    doc_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
+    doc_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     jurisdiction: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     official_url: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -52,10 +54,10 @@ class Document(Base):
     chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     language: Mapped[str] = mapped_column(String(10), default="ru", nullable=False)
 
-    uploaded_by: Mapped[uuid.UUID] = mapped_column(
+    uploaded_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True),
-        ForeignKey("users.id"),
-        nullable=False,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

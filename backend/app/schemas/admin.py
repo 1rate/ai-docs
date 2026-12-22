@@ -3,22 +3,16 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 from app.models.enums import DocumentStatus, UserRole
+from app.schemas.common import NotNull
 from app.schemas.user import UserRead
 
 
 class AdminUserUpdate(BaseModel):
-    role: Optional[UserRole] = None
-    is_active: Optional[bool] = None
-
-    @field_validator("role", "is_active")
-    @classmethod
-    def reject_explicit_null(cls, value):
-        if value is None:
-            raise ValueError("null is not allowed; omit the field to keep the current value")
-        return value
+    role: NotNull[UserRole] = None
+    is_active: NotNull[bool] = None
 
 
 class UserListResponse(BaseModel):

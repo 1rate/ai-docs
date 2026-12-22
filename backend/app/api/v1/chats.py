@@ -27,6 +27,19 @@ from app.services.rag import stream_answer_events
 router = APIRouter(prefix="/chats", tags=["chats"])
 
 VARIANT_ALLOCATION_ATTEMPTS = 5
+VARIANT_UNIQUE_CONSTRAINT = "uq_messages_parent_variant"
+
+
+def _is_variant_conflict(exc: IntegrityError) -> bool:
+    current: object = exc
+    for _ in range(3):
+        orig = getattr(current, "orig", None)
+        if orig is None:
+            break
+        if getattr(orig, "constraint_name", None) == VARIANT_UNIQUE_CONSTRAINT:
+            return True
+        current = orig
+    return VARIANT_UNIQUE_CONSTRAINT in str(exc)
 
 
 async def _get_owned_chat(
@@ -251,7 +264,9 @@ async def _stream_chat_answer(
                             chat.last_message_at = datetime.now(timezone.utc)
                             await db.commit()
                             break
-                        except IntegrityError:
+                        except IntegrityError as exc:
+                            if not _is_variant_conflict(exc):
+                                raise RuntimeError("Could not save assistant message") from exc
                             # Another regeneration took this variant index; re-allocate.
                             await db.rollback()
                             if attempt + 1 == VARIANT_ALLOCATION_ATTEMPTS:

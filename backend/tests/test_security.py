@@ -8,6 +8,8 @@ from app.core.security import (
     create_access_token,
     decode_access_token,
     hash_password,
+    password_length_error,
+    password_within_bcrypt_limit,
     verify_password,
 )
 
@@ -17,6 +19,20 @@ def test_password_hash_roundtrip() -> None:
     assert hashed != "secret12345"
     assert verify_password("secret12345", hashed)
     assert not verify_password("wrong", hashed)
+
+
+def test_password_length_error_messages() -> None:
+    assert password_length_error("a" * 7) == "Password must be at least 8 UTF-8 bytes"
+    assert password_length_error("a" * 8) is None
+    assert password_length_error("a" * 72) is None
+    assert password_length_error("a" * 73) == "Password must be at most 72 bytes"
+    assert password_length_error("ы" * 40) == "Password must be at most 72 bytes"
+
+
+def test_password_within_bcrypt_limit_matches_byte_count() -> None:
+    assert password_within_bcrypt_limit("a" * 72) is True
+    assert password_within_bcrypt_limit("a" * 73) is False
+    assert password_within_bcrypt_limit("ы" * 40) is False
 
 
 @pytest.mark.parametrize(

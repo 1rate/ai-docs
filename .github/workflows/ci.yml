@@ -166,5 +166,8 @@ jobs:
       - name: Migrate test database
         run: alembic upgrade head
 
+      - name: Check migrations match models
+        run: alembic check
+
       - name: Pytest
         run: pytest -q

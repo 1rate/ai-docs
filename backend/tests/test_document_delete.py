@@ -37,6 +37,7 @@ def _patch_side_effects(
     *,
     qdrant_failures: int = 0,
     minio_fail: bool = False,
+    minio_failures: int = 0,
 ) -> None:
     async def fake_lock(_document_id):
         calls.append("lock")
@@ -57,9 +58,13 @@ def _patch_side_effects(
         if qdrant_calls <= qdrant_failures:
             raise ConnectionError("qdrant down")
 
+    minio_calls = 0
+
     def fake_minio(_storage_key):
+        nonlocal minio_calls
+        minio_calls += 1
         calls.append("minio")
-        if minio_fail:
+        if minio_fail or minio_calls <= minio_failures:
             raise ConnectionError("minio down")
 
     monkeypatch.setattr(documents, "lock_document_for_delete", fake_lock)
@@ -71,7 +76,7 @@ def _patch_side_effects(
 
 
 @pytest.mark.asyncio
-async def test_delete_document_commits_row_then_removes_vectors_and_file_under_lock(
+async def test_delete_document_commits_row_then_releases_lock_then_removes_vectors_and_file(
     monkeypatch,
 ) -> None:
     calls: list[str] = []
@@ -88,9 +93,9 @@ async def test_delete_document_commits_row_then_removes_vectors_and_file_under_l
         "delete",
         "commit",
         "bump",
+        "release",
         "qdrant",
         "minio",
-        "release",
     ]
 
 
@@ -112,11 +117,37 @@ async def test_delete_document_retries_vector_cleanup_after_commit_and_tolerates
         "delete",
         "commit",
         "bump",
+        "release",
         "qdrant",
         "qdrant",
         "qdrant",
         "minio",
+        "minio",
+        "minio",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_delete_document_retries_file_cleanup_when_minio_recovers(monkeypatch) -> None:
+    calls: list[str] = []
+    document = SimpleNamespace(id=uuid.uuid4(), storage_key="k/file.pdf")
+    db = _FakeDb(calls, [document, document])
+    _patch_side_effects(monkeypatch, calls, minio_failures=2)
+
+    await documents.delete_document(document.id, db=db, _=None)
+
+    assert calls == [
+        "select",
+        "lock",
+        "select",
+        "delete",
+        "commit",
+        "bump",
         "release",
+        "qdrant",
+        "minio",
+        "minio",
+        "minio",
     ]
 
 

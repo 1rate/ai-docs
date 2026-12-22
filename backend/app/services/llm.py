@@ -7,22 +7,10 @@ from typing import Any, Optional
 import httpx
 
 from app.core.config import settings
-from app.schemas.message import LegalAnswer
 
 
 class LlmCompletionError(ValueError):
     pass
-
-
-@dataclass
-class LlmCompletion:
-    answer: LegalAnswer
-    raw_request: dict[str, Any]
-    raw_response: dict[str, Any]
-    usage: Optional[dict[str, Any]]
-    model_name: Optional[str]
-    cost: Optional[Decimal]
-    cost_currency: Optional[str]
 
 
 @dataclass
@@ -88,52 +76,17 @@ def _model_name(headers, payload: dict[str, Any]) -> Optional[str]:
     return headers.get("x-litellm-model-id") or payload.get("model")
 
 
-async def complete_legal_answer(*, system_prompt: str, user_prompt: str) -> LlmCompletion:
-    url, headers, request_body = _chat_request(system_prompt=system_prompt, user_prompt=user_prompt)
-
-    async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
-        response = await client.post(url, headers=headers, json=request_body)
-
-    if response.status_code >= 400:
-        raise LlmCompletionError(
-            f"LLM request failed: HTTP {response.status_code}: {response.text[:500]}"
-        )
-
-    payload = response.json()
-    try:
-        content = payload["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError) as exc:
-        raise LlmCompletionError("Unexpected LLM response shape") from exc
-
-    try:
-        answer = LegalAnswer.model_validate_json(content)
-    except Exception:
-        try:
-            answer = LegalAnswer.model_validate(json.loads(content))
-        except Exception as exc:
-            raise LlmCompletionError("LLM returned invalid LegalAnswer JSON") from exc
-
-    usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else None
-    cost, cost_currency = _parse_cost(response.headers)
-    return LlmCompletion(
-        answer=answer,
-        raw_request=request_body,
-        raw_response=payload,
-        usage=usage,
-        model_name=_model_name(response.headers, payload),
-        cost=cost,
-        cost_currency=cost_currency,
-    )
-
-
 def _stream_delta(line: str) -> Optional[dict[str, Any]]:
     payload = line.removeprefix("data:").strip()
     if not payload or payload == "[DONE]":
         return None
     try:
-        return json.loads(payload)
+        parsed = json.loads(payload)
     except json.JSONDecodeError as exc:
         raise LlmCompletionError("Unexpected LLM stream chunk") from exc
+    if not isinstance(parsed, dict):
+        raise LlmCompletionError("Unexpected LLM stream chunk")
+    return parsed
 
 
 async def stream_legal_answer(
@@ -166,10 +119,14 @@ async def stream_legal_answer(
                 usage = payload["usage"]
             if payload.get("model"):
                 payload_model = payload["model"]
-            choices = payload.get("choices") or []
-            if not choices:
+            choices = payload.get("choices")
+            if not isinstance(choices, list) or not choices:
                 continue
-            content = (choices[0].get("delta") or {}).get("content")
+            choice = choices[0]
+            if not isinstance(choice, dict):
+                raise LlmCompletionError("Unexpected LLM stream chunk")
+            delta = choice.get("delta")
+            content = delta.get("content") if isinstance(delta, dict) else None
             if content:
                 yield StreamToken(content=content)
 

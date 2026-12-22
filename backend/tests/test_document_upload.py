@@ -7,7 +7,7 @@ import pytest
 from app.api.v1 import documents
 from app.models.document import Document
 from fastapi import HTTPException
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from starlette.datastructures import Headers, UploadFile
 
 from tests.conftest import StatementSession
@@ -46,6 +46,40 @@ async def test_upload_rejects_unsupported_content_type() -> None:
 
     assert error.value.status_code == 400
     assert error.value.detail == "Unsupported content type: image/png"
+
+
+@pytest.mark.asyncio
+async def test_upload_accepts_content_type_with_charset(monkeypatch) -> None:
+    _patch_storage(monkeypatch)
+    monkeypatch.setattr(documents, "process_document_task", SimpleNamespace(delay=lambda _id: None))
+    db = _HappyDb()
+
+    result = await documents.upload_document(
+        file=_upload(b"hello", content_type="text/plain; charset=utf-8", filename="doc.txt"),
+        db=db,
+        admin=SimpleNamespace(id=uuid.uuid4()),
+    )
+
+    (document,) = db.added
+    assert document.mime_type == "text/plain"
+    assert document.status.value == "pending"
+    assert result.status.value == "pending"
+
+
+@pytest.mark.asyncio
+async def test_upload_normalizes_content_type_case_and_spaces(monkeypatch) -> None:
+    _patch_storage(monkeypatch)
+    monkeypatch.setattr(documents, "process_document_task", SimpleNamespace(delay=lambda _id: None))
+    db = _HappyDb()
+
+    await documents.upload_document(
+        file=_upload(b"hello", content_type="TEXT/PLAIN ; charset=utf-8", filename="doc.txt"),
+        db=db,
+        admin=SimpleNamespace(id=uuid.uuid4()),
+    )
+
+    (document,) = db.added
+    assert document.mime_type == "text/plain"
 
 
 @pytest.mark.asyncio
@@ -264,3 +298,116 @@ async def test_upload_happy_path_metadata(monkeypatch) -> None:
     assert uploaded == [document.storage_key]
     assert enqueued == [str(document.id)]
     assert deleted == []
+
+
+@pytest.mark.asyncio
+async def test_upload_strips_fakepath_from_filename(monkeypatch) -> None:
+    _patch_storage(monkeypatch)
+    monkeypatch.setattr(documents, "process_document_task", SimpleNamespace(delay=lambda _id: None))
+    db = _HappyDb()
+
+    await documents.upload_document(
+        file=_upload(b"hello", filename="C:\\fakepath\\doc.pdf"),
+        db=db,
+        admin=SimpleNamespace(id=uuid.uuid4()),
+    )
+
+    (document,) = db.added
+    assert document.filename == "doc.pdf"
+    assert document.storage_key == f"{document.id}/doc.pdf"
+
+
+@pytest.mark.asyncio
+async def test_upload_strips_relative_path_from_filename(monkeypatch) -> None:
+    _patch_storage(monkeypatch)
+    monkeypatch.setattr(documents, "process_document_task", SimpleNamespace(delay=lambda _id: None))
+    db = _HappyDb()
+
+    await documents.upload_document(
+        file=_upload(b"hello", filename="..\\evil.pdf"),
+        db=db,
+        admin=SimpleNamespace(id=uuid.uuid4()),
+    )
+
+    (document,) = db.added
+    assert document.filename == "evil.pdf"
+
+
+@pytest.mark.asyncio
+async def test_upload_rejects_filename_longer_than_500(monkeypatch) -> None:
+    uploaded: list[str] = []
+    _patch_storage(monkeypatch, uploaded=uploaded)
+
+    with pytest.raises(HTTPException) as error:
+        await documents.upload_document(
+            file=_upload(b"hello", filename="a" * 501),
+            db=_HappyDb(),
+            admin=SimpleNamespace(id=uuid.uuid4()),
+        )
+
+    assert error.value.status_code == 400
+    assert error.value.detail == "Filename too long (max 500 characters)"
+    assert uploaded == []
+
+
+@pytest.mark.asyncio
+async def test_upload_rejects_filename_with_control_characters(monkeypatch) -> None:
+    uploaded: list[str] = []
+    _patch_storage(monkeypatch, uploaded=uploaded)
+
+    with pytest.raises(HTTPException) as error:
+        await documents.upload_document(
+            file=_upload(b"hello", filename="bad\x00name.pdf"),
+            db=_HappyDb(),
+            admin=SimpleNamespace(id=uuid.uuid4()),
+        )
+
+    assert error.value.status_code == 400
+    assert error.value.detail == "Invalid filename"
+    assert uploaded == []
+
+
+@pytest.mark.asyncio
+async def test_upload_db_error_returns_500_and_deletes_orphan(monkeypatch) -> None:
+    uploaded: list[str] = []
+    deleted: list[str] = []
+    _patch_storage(monkeypatch, uploaded=uploaded, deleted=deleted)
+
+    def unexpected_delay(_document_id):
+        raise AssertionError("a failed upload must not be enqueued")
+
+    class FakeDb:
+        def __init__(self) -> None:
+            self.rolled_back = False
+
+        def add(self, _document) -> None:
+            pass
+
+        async def execute(self, _statement):
+            class Result:
+                def scalar_one_or_none(self):
+                    return None
+
+            return Result()
+
+        async def commit(self):
+            raise SQLAlchemyError("boom")
+
+        async def rollback(self):
+            self.rolled_back = True
+
+    db = FakeDb()
+    monkeypatch.setattr(documents, "process_document_task", SimpleNamespace(delay=unexpected_delay))
+
+    with pytest.raises(HTTPException) as error:
+        await documents.upload_document(
+            file=_upload(b"db error content"),
+            db=db,
+            admin=SimpleNamespace(id=uuid.uuid4()),
+        )
+
+    assert error.value.status_code == 500
+    assert error.value.detail == "Failed to store document metadata"
+    assert db.rolled_back
+    assert uploaded
+    assert deleted == uploaded

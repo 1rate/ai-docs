@@ -4,13 +4,34 @@ from types import SimpleNamespace
 
 import pytest
 from app.core.config import settings
+from app.models.chat import Message
 from app.models.chunk import DocumentChunk
+from app.models.citation import Citation
+from app.models.document import Document
 from app.models.document_index_status import DocumentIndexStatus
+from app.models.user import User
 from app.services import embeddings, indexing, qdrant_store
 from app.services.chunking import TextChunk
 from app.services.text_extract import ExtractedPage
 from qdrant_client import models
 from sqlalchemy import Delete
+
+
+def test_model_indexes_and_uploaded_by_fk_match_migrations() -> None:
+    assert {i.name for i in Citation.__table__.indexes} == {
+        "idx_citations_message",
+        "idx_citations_chunk",
+        "idx_citations_document",
+    }
+    assert "idx_chunks_content_hash" in {i.name for i in DocumentChunk.__table__.indexes}
+    assert "idx_documents_doc_date" in {i.name for i in Document.__table__.indexes}
+    assert "ix_messages_chat_id" not in {i.name for i in Message.__table__.indexes}
+    email_indexes = [i for i in User.__table__.indexes if i.name == "ix_users_email"]
+    assert len(email_indexes) == 1 and email_indexes[0].unique is True
+    uploaded_by = Document.__table__.c.uploaded_by
+    assert uploaded_by.nullable is True
+    foreign_keys = list(uploaded_by.foreign_keys)
+    assert foreign_keys and all(fk.ondelete == "SET NULL" for fk in foreign_keys)
 
 
 def _chunk_row(document_id: uuid.UUID, index: int, content: str) -> DocumentChunk:

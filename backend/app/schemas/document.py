@@ -2,9 +2,10 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.enums import DocumentStatus
+from app.schemas.common import NotNull
 
 
 class DocumentRead(BaseModel):
@@ -26,7 +27,7 @@ class DocumentRead(BaseModel):
     page_count: Optional[int] = None
     chunk_count: int = 0
     language: str = "ru"
-    uploaded_by: uuid.UUID
+    uploaded_by: Optional[uuid.UUID] = None
     created_at: datetime
     updated_at: datetime
 
@@ -38,14 +39,7 @@ class DocumentUpdate(BaseModel):
     jurisdiction: Optional[str] = Field(default=None, max_length=100)
     official_url: Optional[str] = None
     description: Optional[str] = None
-    language: Optional[str] = Field(default=None, max_length=10)
-
-    @field_validator("language")
-    @classmethod
-    def reject_explicit_null(cls, value):
-        if value is None:
-            raise ValueError("null is not allowed; omit the field to keep the current value")
-        return value
+    language: NotNull[str] = Field(default=None, max_length=10)
 
 
 class DocumentListResponse(BaseModel):

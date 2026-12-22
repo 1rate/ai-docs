@@ -80,6 +80,10 @@ def _rag_result(answer="ответ-v1") -> RagResult:
     )
 
 
+class _ConstraintError(Exception):
+    constraint_name: str | None = None
+
+
 class _FakeDb:
     """Answers the queries `_get_owned_chat` and `_next_variant_index` run and records writes."""
 
@@ -88,9 +92,11 @@ class _FakeDb:
         self.chats = {chat.id: chat for chat in (chats or [])}
         self.added: list = []
         self.commits = 0
+        self.commit_attempts = 0
         self.rollbacks = 0
         self.flushes = 0
         self.fail_commits = 0
+        self.commit_error: Exception | None = None
 
     async def get(self, _model, ident):
         return self.messages.get(ident)
@@ -145,11 +151,17 @@ class _FakeDb:
         self.flushes += 1
 
     async def commit(self) -> None:
+        if self.added:
+            self.commit_attempts += 1
+        if self.commit_error is not None and self.added:
+            raise self.commit_error
         if self.fail_commits and self.added:
             self.fail_commits -= 1
             from sqlalchemy.exc import IntegrityError
 
-            raise IntegrityError("INSERT INTO messages", {}, Exception("duplicate"))
+            orig = _ConstraintError("duplicate")
+            orig.constraint_name = "uq_messages_parent_variant"
+            raise IntegrityError("INSERT INTO messages", {}, orig)
         self.commits += 1
 
     async def rollback(self) -> None:
@@ -388,9 +400,55 @@ async def test_regenerate_retries_variant_allocation_on_integrity_error(monkeypa
     events = await _consume(response)
 
     assert events[-1][0] == "done"
+    assert db.commit_attempts == 2
     assert db.rollbacks == 1
     assistants = [o for o in db.added if isinstance(o, Message) and o.role == MessageRole.assistant]
     assert assistants[-1].variant_index == 1
+
+
+@pytest.mark.asyncio
+async def test_regenerate_does_not_retry_non_variant_integrity_error(monkeypatch) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    user = _user()
+    chat = _chat(user.id)
+    parent = _message(chat.id, content="вопрос", index=0)
+    first = _message(
+        chat.id, role=MessageRole.assistant, content="ответ-v1", parent_id=parent.id, index=1
+    )
+    db = _FakeDb([parent, first], [chat])
+    monkeypatch.setattr(settings, "llm_api_key", "test-key")
+
+    async def fake_prepare(db_, *, chat_id, question, exclude_parent_message_id=None):
+        return rag.PreparedAnswer(retrieved={}, user_prompt=question)
+
+    async def fake_stream(db_, *, chat_id, question, exclude_parent_message_id=None):
+        await fake_prepare(
+            db_,
+            chat_id=chat_id,
+            question=question,
+            exclude_parent_message_id=exclude_parent_message_id,
+        )
+        result = _rag_result("ответ-v2")
+        yield "token", result.answer
+        yield "done", result
+
+    monkeypatch.setattr(rag, "prepare_answer", fake_prepare)
+    monkeypatch.setattr(chats, "stream_answer_events", fake_stream)
+
+    response = await chats.regenerate_message(chat.id, first.id, db=db, user=user)
+    orig = _ConstraintError("duplicate")
+    orig.constraint_name = "citations_chunk_id_fkey"
+    db.commit_error = IntegrityError("INSERT INTO messages", {}, orig)
+    events = await _consume(response)
+
+    assert events[-1] == (
+        "error",
+        {"detail": "Could not save assistant message", "user_message_id": str(parent.id)},
+    )
+    assert db.commit_attempts == 1
+    assert db.rollbacks == 1
+    assert not [o for o in db.added if isinstance(o, Message) and o.role == MessageRole.assistant]
 
 
 @pytest.mark.asyncio

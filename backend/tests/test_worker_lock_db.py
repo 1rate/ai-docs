@@ -4,6 +4,7 @@ import uuid
 
 import pytest
 import pytest_asyncio
+from app.api.v1 import documents
 from app.models import Document, User
 from app.models.enums import DocumentStatus, UserRole
 from app.workers import indexer
@@ -102,3 +103,66 @@ async def test_delete_waits_for_running_indexer_lock(test_engine, monkeypatch) -
     finally:
         if held is not None:
             await indexer._release_advisory_lock(held, doc_id)
+
+
+@pytest.mark.asyncio
+async def test_delete_document_waits_for_indexer_lock_then_cleans_up(
+    test_engine, monkeypatch
+) -> None:
+    session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+    async with session_factory() as session:
+        admin_user = User(
+            id=uuid.uuid4(),
+            email="admin-delete@example.com",
+            first_name="Admin",
+            last_name="Test",
+            hashed_password="x",
+            role=UserRole.admin,
+        )
+        document = Document(
+            id=uuid.uuid4(),
+            filename="doc.pdf",
+            storage_key="k/doc.pdf",
+            file_hash=uuid.uuid4().hex,
+            size_bytes=10,
+            mime_type="application/pdf",
+            status=DocumentStatus.ready,
+            uploaded_by=admin_user.id,
+        )
+        session.add_all([admin_user, document])
+        await session.commit()
+        document_id = document.id
+
+    monkeypatch.setattr(indexer, "engine", test_engine)
+    held = await indexer._try_advisory_lock(document_id)
+    assert held is not None
+
+    events: list[str] = []
+
+    async def fake_qdrant_delete(_document_id):
+        events.append("qdrant")
+
+    def fake_minio_delete(_storage_key):
+        events.append("minio")
+
+    monkeypatch.setattr(documents.qdrant_store, "delete_by_document_id", fake_qdrant_delete)
+    monkeypatch.setattr(documents.minio_storage, "delete_file", fake_minio_delete)
+
+    try:
+        async with session_factory() as session:
+            task = asyncio.create_task(
+                documents.delete_document(document_id, db=session, _=admin_user)
+            )
+            await asyncio.sleep(0.1)
+            assert not task.done()  # waits while the indexer owns the document
+
+            await indexer._release_advisory_lock(held, document_id)
+            held = None
+            await asyncio.wait_for(task, timeout=5)
+    finally:
+        if held is not None:
+            await indexer._release_advisory_lock(held, document_id)
+
+    async with session_factory() as session:
+        assert await session.get(Document, document_id) is None
+    assert events == ["qdrant", "minio"]

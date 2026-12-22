@@ -6,12 +6,11 @@ from typing import Optional
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user
+from app.api.deps import _extract_access_token, bearer_scheme, get_current_user
 from app.core.config import settings
 from app.core.cookies import clear_auth_cookies, set_auth_cookies
 from app.core.rate_limit import rate_limit_by_ip
@@ -132,20 +131,6 @@ async def login(
     )
 
 
-@router.post("/login/form", response_model=TokenResponse)
-async def login_form(
-    response: Response,
-    form_data: OAuth2PasswordRequestForm = Depends(),
-    db: AsyncSession = Depends(get_db),
-    _: None = Depends(_login_limit),
-) -> TokenResponse:
-    return await login(
-        LoginRequest(email=form_data.username, password=form_data.password),
-        response,
-        db,
-    )
-
-
 @router.post("/refresh", response_model=TokenResponse)
 async def refresh(
     request: Request,
@@ -186,10 +171,8 @@ async def logout(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> MessageResponse:
-    access_token = request.cookies.get(settings.access_cookie_name)
-    auth_header = request.headers.get("Authorization")
-    if not access_token and auth_header and auth_header.lower().startswith("bearer "):
-        access_token = auth_header.split(" ", 1)[1].strip()
+    bearer = await bearer_scheme(request)
+    access_token = _extract_access_token(request, bearer)
 
     if access_token:
         try:

@@ -13,6 +13,13 @@ class ExtractedPage:
     page_number: Optional[int] = None
 
 
+def _decode_text(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1251", errors="replace")
+
+
 def extract_pages(*, raw: bytes, content_type: str, filename: str) -> list[ExtractedPage]:
     lowered = filename.lower()
     if content_type == "application/pdf" or lowered.endswith(".pdf"):
@@ -23,7 +30,7 @@ def extract_pages(*, raw: bytes, content_type: str, filename: str) -> list[Extra
     ):
         return [ExtractedPage(text=_from_docx(raw))]
     if content_type.startswith("text/") or lowered.endswith(".txt"):
-        return [ExtractedPage(text=raw.decode("utf-8", errors="ignore"))]
+        return [ExtractedPage(text=_decode_text(raw))]
     raise ValueError(f"Unsupported file for indexing: {content_type}")
 
 

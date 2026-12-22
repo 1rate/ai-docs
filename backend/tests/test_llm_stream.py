@@ -146,3 +146,32 @@ async def test_stream_invalid_json_chunk_raises(monkeypatch) -> None:
 
     with pytest.raises(LlmCompletionError):
         [item async for item in llm.stream_legal_answer(system_prompt="sys", user_prompt="user")]
+
+
+@pytest.mark.asyncio
+async def test_stream_non_object_json_chunk_raises_completion_error(monkeypatch) -> None:
+    _patch_http(monkeypatch, FakeStreamResponse(lines=[_sse("[]")]))
+
+    with pytest.raises(LlmCompletionError):
+        [item async for item in llm.stream_legal_answer(system_prompt="sys", user_prompt="user")]
+
+
+@pytest.mark.asyncio
+async def test_stream_null_choice_raises_completion_error(monkeypatch) -> None:
+    _patch_http(monkeypatch, FakeStreamResponse(lines=[_sse({"choices": [None]})]))
+
+    with pytest.raises(LlmCompletionError):
+        [item async for item in llm.stream_legal_answer(system_prompt="sys", user_prompt="user")]
+
+
+@pytest.mark.asyncio
+async def test_stream_non_dict_delta_is_ignored(monkeypatch) -> None:
+    lines = [_sse({"choices": [{"delta": None}]}), _sse("[DONE]")]
+    _patch_http(monkeypatch, FakeStreamResponse(lines=lines))
+
+    items = [
+        item async for item in llm.stream_legal_answer(system_prompt="sys", user_prompt="user")
+    ]
+
+    assert [item for item in items if isinstance(item, StreamToken)] == []
+    assert len([item for item in items if isinstance(item, StreamDone)]) == 1

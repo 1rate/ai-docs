@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Enum, String, Text, func
+from sqlalchemy import Boolean, DateTime, Enum, Index, String, Text, func
 from sqlalchemy.dialects.postgresql import CITEXT, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -12,13 +12,14 @@ from app.models.enums import UserRole
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (Index("ix_users_email", "email", unique=True),)
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
     )
-    email: Mapped[str] = mapped_column(CITEXT(), unique=True, nullable=False)
+    email: Mapped[str] = mapped_column(CITEXT(), nullable=False)
     first_name: Mapped[str] = mapped_column(String(100), nullable=False)
     last_name: Mapped[str] = mapped_column(String(100), nullable=False)
     hashed_password: Mapped[str] = mapped_column(Text, nullable=False)
@@ -52,7 +53,7 @@ class User(Base):
     documents = relationship(
         "Document",
         back_populates="uploaded_by_user",
-        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
     refresh_tokens = relationship(
         "RefreshToken",

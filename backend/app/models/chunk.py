@@ -5,6 +5,7 @@ from typing import Optional
 from sqlalchemy import (
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -21,6 +22,7 @@ class DocumentChunk(Base):
     __tablename__ = "document_chunks"
     __table_args__ = (
         UniqueConstraint("document_id", "chunk_index", name="uq_chunks_document_index"),
+        Index("idx_chunks_content_hash", "content_hash"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -36,7 +38,7 @@ class DocumentChunk(Base):
     )
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
-    content_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     token_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Location in the source file from paged chunking; char_* are offsets into
     # the raw extracted text of that page (content is its whitespace-normalized slice).

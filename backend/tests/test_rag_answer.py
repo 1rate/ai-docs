@@ -8,9 +8,7 @@ from app.core.config import settings
 from app.models.chat import Message
 from app.models.chunk import DocumentChunk
 from app.models.enums import MessageRole
-from app.schemas.message import LegalAnswer, LegalCitation
 from app.services import rag
-from app.services.llm import LlmCompletion
 
 from tests.conftest import StatementSession
 
@@ -46,37 +44,12 @@ def captured(monkeypatch):
     return state
 
 
-def _patch_llm(
-    monkeypatch,
-    state,
-    answer: LegalAnswer,
-    *,
-    model_name="gpt-test",
-    cost=None,
-    cost_currency=None,
-):
-    async def fake_complete(*, system_prompt, user_prompt):
-        state["prompt"] = user_prompt
-        state["system"] = system_prompt
-        return LlmCompletion(
-            answer=answer,
-            raw_request={"req": 1},
-            raw_response={"resp": 2},
-            usage={"prompt_tokens": 5, "completion_tokens": 3},
-            model_name=model_name,
-            cost=cost,
-            cost_currency=cost_currency,
-        )
-
-    monkeypatch.setattr(rag, "complete_legal_answer", fake_complete)
-
-
 @pytest.mark.asyncio
-async def test_answer_question_history_last_n_chronological_no_duplicate(
+async def test_prepare_answer_history_last_n_chronological_no_duplicate(
     monkeypatch, captured
 ) -> None:
-    # C7: last N messages, chronological, current question not duplicated,
-    # and the DB session is committed (released) before embedding/LLM calls.
+    # Last N messages, chronological, current question not duplicated, and the
+    # DB session is committed (released) before the slow embedding/search work.
     chat_id = uuid.uuid4()
     limit = settings.chat_history_limit
     history = [_message(chat_id, i) for i in range(limit + 3)]
@@ -100,12 +73,10 @@ async def test_answer_question_history_last_n_chronological_no_duplicate(
         return []
 
     monkeypatch.setattr(rag.qdrant_store, "search_similar", fake_search)
-    _patch_llm(monkeypatch, captured, LegalAnswer(answer="ok", citations=[]))
 
-    result = await rag.answer_question(db, chat_id=chat_id, question="current question")
+    prepared = await rag.prepare_answer(db, chat_id=chat_id, question="current question")
 
-    prompt = captured["prompt"]
-    # commit happens before the slow embedding/LLM work (audit #6)
+    prompt = prepared.user_prompt
     assert captured["events"].index("commit") < captured["events"].index("embed")
     assert captured["embed_inputs"] == [["current question"]]
     assert search_calls == [("current question", [0.1, 0.1, 0.1], settings.rag_top_k)]
@@ -117,17 +88,16 @@ async def test_answer_question_history_last_n_chronological_no_duplicate(
     # current question appears once (in the question section, not duplicated
     # from history)
     assert prompt.count("current question") == 1
-    assert result.answer == "ok"
+    assert db.commits == 1
 
 
 @pytest.mark.asyncio
-async def test_answer_question_skips_broken_hits_and_empty_context_marker(
-    monkeypatch, captured
-) -> None:
-    # C8: hits missing chunk_id/document_id/content are skipped; with no
-    # usable hits the prompt carries the honest empty-context marker.
+async def test_prepare_answer_skips_orphaned_qdrant_hits(monkeypatch, captured) -> None:
+    # Hits missing chunk_id/document_id/content are skipped; orphaned vectors
+    # whose chunk row is gone from Postgres are skipped too; with no usable
+    # hits the prompt carries the honest empty-context marker.
     chat_id = uuid.uuid4()
-    db = StatementSession({Message: []})
+    db = StatementSession({Message: [], DocumentChunk: []})
 
     async def fake_search(query_text, embedding, *, limit):
         return [
@@ -146,29 +116,15 @@ async def test_answer_question_skips_broken_hits_and_empty_context_marker(
         ]
 
     monkeypatch.setattr(rag.qdrant_store, "search_similar", fake_search)
-    # LLM hallucinates a citation to a chunk that was never retrieved: the
-    # production filter must drop it (review finding).
-    _patch_llm(
-        monkeypatch,
-        captured,
-        LegalAnswer(
-            answer="не знаю",
-            citations=[LegalCitation(chunk_id=uuid.uuid4(), source_text="hallucinated")],
-        ),
-    )
 
-    result = await rag.answer_question(db, chat_id=chat_id, question="q")
+    prepared = await rag.prepare_answer(db, chat_id=chat_id, question="q")
 
-    assert "(релевантные фрагменты не найдены)" in captured["prompt"]
-    assert result.citations == []
+    assert prepared.retrieved == {}
+    assert "(релевантные фрагменты не найдены)" in prepared.user_prompt
 
 
 @pytest.mark.asyncio
-async def test_answer_question_citation_fallbacks_come_from_retrieved(
-    monkeypatch, captured
-) -> None:
-    # C9: LLM citation without source_text/score falls back to the retrieved
-    # content/score; document_id always comes from retrieved, never the LLM.
+async def test_prepare_answer_keeps_retrieved_location_fields(monkeypatch, captured) -> None:
     chat_id = uuid.uuid4()
     chunk_id = uuid.uuid4()
     document_id = uuid.uuid4()
@@ -192,85 +148,46 @@ async def test_answer_question_citation_fallbacks_come_from_retrieved(
         ]
 
     monkeypatch.setattr(rag.qdrant_store, "search_similar", fake_search)
-    _patch_llm(
-        monkeypatch,
-        captured,
-        LegalAnswer(
-            answer="ответ",
-            citations=[
-                LegalCitation(chunk_id=chunk_id, source_text="  ", relevance_score=None),
-                # duplicate citation to the same chunk must be deduped
-                LegalCitation(chunk_id=chunk_id, source_text="dup", relevance_score=0.1),
-            ],
-        ),
-    )
 
-    result = await rag.answer_question(db, chat_id=chat_id, question="q")
+    prepared = await rag.prepare_answer(db, chat_id=chat_id, question="q")
 
-    (citation,) = result.citations
-    assert citation.chunk_id == chunk_id
-    assert citation.document_id == document_id
-    assert citation.source_text == "retrieved content here"
-    assert citation.relevance_score == 0.42
-    assert citation.page_number == 7
-    assert citation.section_number == "1"
-    assert citation.section_title == "Статья 1"
-    assert citation.char_start == 10
-    assert citation.char_end == 20
-    # telemetry/raw pass through from the LLM call
-    assert result.telemetry.prompt_tokens == 5
-    assert result.raw_response == {"resp": 2}
+    assert prepared.retrieved == {
+        chunk_id: {
+            "document_id": document_id,
+            "content": "retrieved content here",
+            "score": 0.42,
+            "page_number": 7,
+            "section_title": "Статья 1",
+            "section_number": "1",
+            "char_start": 10,
+            "char_end": 20,
+        }
+    }
 
 
 @pytest.mark.asyncio
-async def test_answer_question_telemetry_uses_completion_model_and_cost(
+async def test_telemetry_falls_back_to_configured_model_and_passes_cost(
     monkeypatch, captured
 ) -> None:
     chat_id = uuid.uuid4()
-    db = StatementSession({Message: []})
+    db = StatementSession({Message: [], DocumentChunk: []})
 
     async def fake_search(query_text, embedding, *, limit):
         return []
 
     monkeypatch.setattr(rag.qdrant_store, "search_similar", fake_search)
-    _patch_llm(
-        monkeypatch,
-        captured,
-        LegalAnswer(answer="ok", citations=[]),
-        model_name="actual-deployment-model",
+    prepared = await rag.prepare_answer(db, chat_id=chat_id, question="q")
+
+    telemetry = rag._telemetry(
+        prepared=prepared,
+        usage={"prompt_tokens": 5, "completion_tokens": 3},
+        model_name=None,
         cost=Decimal("0.000214"),
         cost_currency="USD",
     )
 
-    result = await rag.answer_question(db, chat_id=chat_id, question="q")
-
-    assert result.telemetry.model_name == "actual-deployment-model"
-    assert result.telemetry.cost == Decimal("0.000214")
-    assert result.telemetry.cost_currency == "USD"
-
-
-@pytest.mark.asyncio
-async def test_answer_question_telemetry_falls_back_to_configured_model(
-    monkeypatch, captured
-) -> None:
-    chat_id = uuid.uuid4()
-    db = StatementSession({Message: []})
-
-    async def fake_search(query_text, embedding, *, limit):
-        return []
-
-    monkeypatch.setattr(rag.qdrant_store, "search_similar", fake_search)
-    _patch_llm(
-        monkeypatch,
-        captured,
-        LegalAnswer(answer="ok", citations=[]),
-        model_name=None,
-        cost=None,
-        cost_currency=None,
-    )
-
-    result = await rag.answer_question(db, chat_id=chat_id, question="q")
-
-    assert result.telemetry.model_name == settings.llm_model
-    assert result.telemetry.cost is None
-    assert result.telemetry.cost_currency is None
+    assert telemetry.model_name == settings.llm_model
+    assert telemetry.prompt_tokens == 5
+    assert telemetry.completion_tokens == 3
+    assert telemetry.cost == Decimal("0.000214")
+    assert telemetry.cost_currency == "USD"

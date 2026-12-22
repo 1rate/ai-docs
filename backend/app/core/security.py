@@ -13,6 +13,21 @@ from app.core.config import settings
 # does not reveal whether an email is registered (#20).
 DUMMY_PASSWORD_HASH = "$2b$12$vYpph5zoU8VlJ9CFydZ7v.zxpCII2aYipeLIPCs.fappGFL1VK6Za"
 
+MAX_PASSWORD_BYTES = 72
+
+
+def password_length_error(password: str) -> str | None:
+    length = len(password.encode("utf-8"))
+    if length < 8:
+        return "Password must be at least 8 UTF-8 bytes"
+    if length > MAX_PASSWORD_BYTES:
+        return "Password must be at most 72 bytes"
+    return None
+
+
+def password_within_bcrypt_limit(password: str) -> bool:
+    return len(password.encode("utf-8")) <= MAX_PASSWORD_BYTES
+
 
 def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")

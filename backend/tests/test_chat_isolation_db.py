@@ -88,3 +88,51 @@ async def test_foreign_chat_404_on_real_pg_and_delete_cascades(db_session) -> No
     ).scalar_one_or_none() is None
     total = (await db_session.execute(select(func.count()).select_from(Message))).scalar_one()
     assert total == 0
+
+
+@pytest.mark.asyncio
+async def test_delete_chat_with_variants_cascades_messages_and_citations(db_session) -> None:
+    owner = _user("variants")
+    db_session.add(owner)
+    await db_session.flush()
+
+    chat = Chat(user_id=owner.id, title="chat with variants")
+    db_session.add(chat)
+    await db_session.flush()
+
+    parent = Message(chat_id=chat.id, role=MessageRole.user, content="question")
+    db_session.add(parent)
+    await db_session.flush()
+
+    chat_id = chat.id
+    for variant_index in range(3):
+        variant = Message(
+            chat_id=chat.id,
+            role=MessageRole.assistant,
+            content=f"answer {variant_index}",
+            parent_message_id=parent.id,
+            variant_index=variant_index,
+        )
+        db_session.add(variant)
+        await db_session.flush()
+        db_session.add(
+            Citation(
+                message_id=variant.id,
+                chunk_id=None,
+                document_id=None,
+                source_text=f"source {variant_index}",
+                position=0,
+            )
+        )
+    await db_session.commit()
+
+    await chats.delete_chat(chat_id, db=db_session, user=owner)
+
+    messages = (
+        await db_session.execute(
+            select(func.count()).select_from(Message).where(Message.chat_id == chat_id)
+        )
+    ).scalar_one()
+    assert messages == 0
+    citations = (await db_session.execute(select(func.count()).select_from(Citation))).scalar_one()
+    assert citations == 0

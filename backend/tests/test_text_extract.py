@@ -97,10 +97,21 @@ def test_extract_text_broken_docx_raises() -> None:
 
 def test_extract_text_empty_txt_and_invalid_utf8() -> None:
     assert extract_text(raw=b"", content_type="text/plain", filename="a.txt") == ""
-    # errors="ignore" is the production contract: bad bytes are dropped.
-    assert extract_text(raw=b"a\xffb", content_type="text/plain", filename="a.txt") == "ab"
-    assert "hello" in extract_text(
-        raw=b"\xef\xbb\xbfhello", content_type="text/plain", filename="a.txt"
+    # Contract: decode as UTF-8 (with BOM support), fall back to cp1251 with
+    # replacement for undefined bytes.
+    assert (
+        extract_text(
+            raw="Договор поставки".encode("cp1251"),
+            content_type="text/plain",
+            filename="a.txt",
+        )
+        == "Договор поставки"
+    )
+    assert extract_text(raw=b"a\xffb", content_type="text/plain", filename="a.txt") == "aяb"
+    assert extract_text(raw=b"a\x98b", content_type="text/plain", filename="a.txt") == "a\ufffdb"
+    assert (
+        extract_text(raw=b"\xef\xbb\xbfhello", content_type="text/plain", filename="a.txt")
+        == "hello"
     )
 
 

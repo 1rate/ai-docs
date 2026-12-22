@@ -88,7 +88,6 @@ class Message(Base):
     chat_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("chats.id", ondelete="CASCADE"),
-        index=True,
         nullable=False,
     )
     role: Mapped[MessageRole] = mapped_column(

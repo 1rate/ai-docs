@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.core.security import hash_password
+from app.core.security import hash_password, password_length_error
 from app.db.session import AsyncSessionLocal
 from app.models.enums import UserRole
 from app.models.user import User
@@ -45,13 +45,15 @@ if __name__ == "__main__":
     parser.add_argument("--last-name", default="Admin")
     args = parser.parse_args()
     if args.password is not None:
-        if len(args.password.encode("utf-8")) < 8:
-            parser.error("--password must be at least 8 UTF-8 bytes")
+        error = password_length_error(args.password)
+        if error:
+            parser.error(error)
         password = args.password
     else:
         while True:
             password = getpass.getpass("Password: ")
-            if len(password.encode("utf-8")) >= 8:
+            error = password_length_error(password)
+            if not error:
                 break
-            print("Password must be at least 8 UTF-8 bytes.", file=sys.stderr)
+            print(error, file=sys.stderr)
     asyncio.run(main(args.email, password, args.first_name, args.last_name))

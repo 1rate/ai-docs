@@ -75,6 +75,34 @@ async def test_logout_blacklists_with_jti_and_expiry(monkeypatch) -> None:
     assert int(seen["expires_at"].timestamp()) == int(exp.timestamp())
 
 
+async def test_logout_prefers_bearer_when_cookie_present(monkeypatch) -> None:
+    cookie_token, cookie_jti, _ = create_access_token(subject="user-id", role="user")
+    header_token, header_jti, _ = create_access_token(subject="user-id", role="user")
+    seen: dict = {}
+
+    async def capture_blacklist(*, jti: str, expires_at) -> None:
+        seen["jti"] = jti
+
+    monkeypatch.setattr(auth, "blacklist_access_token", capture_blacklist)
+    monkeypatch.setattr(auth, "revoke_refresh_token", AsyncMock())
+
+    request = Request(
+        {
+            "type": "http",
+            "headers": [
+                (b"cookie", f"access_token={cookie_token}; refresh_token=raw-refresh".encode()),
+                (b"authorization", f"Bearer {header_token}".encode()),
+            ],
+            "client": ("10.0.0.5", 1234),
+        }
+    )
+
+    await auth.logout(request, Response(), db=BrokenDb())
+
+    assert seen["jti"] == header_jti
+    assert seen["jti"] != cookie_jti
+
+
 async def test_logout_with_garbage_access_token_still_clears_cookies(monkeypatch) -> None:
     blacklist = AsyncMock()
     monkeypatch.setattr(auth, "blacklist_access_token", blacklist)

@@ -9,8 +9,7 @@ from app.core import tracing
 from app.core.config import settings
 from app.models.chat import Chat, Message
 from app.models.enums import MessageRole
-from app.schemas.message import MessageCreate, MessageTelemetry, RagCitation, RagResult
-from app.services import rag
+from app.schemas.message import MessageCreate, MessageTelemetry, RagResult
 
 from tests.conftest import StatementSession
 
@@ -67,50 +66,6 @@ class FakeLangfuse:
 
     def flush(self):
         self.flushes += 1
-
-
-@pytest.mark.asyncio
-async def test_answer_question_without_langfuse_keys_returns_no_trace_id(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "langfuse_public_key", "")
-    monkeypatch.setattr(settings, "langfuse_secret_key", "")
-    tracing.get_langfuse.cache_clear()
-
-    async def fake_inner(db, *, chat_id, question, exclude_parent_message_id=None):
-        return _rag_result()
-
-    monkeypatch.setattr(rag, "_answer_question_inner", fake_inner)
-
-    result = await rag.answer_question(object(), chat_id=uuid.uuid4(), question="q")
-
-    assert result.answer == "ok"
-    assert result.langfuse_trace_id is None
-
-
-@pytest.mark.asyncio
-async def test_answer_question_records_span_and_trace_id(monkeypatch) -> None:
-    fake = FakeLangfuse()
-    monkeypatch.setattr(settings, "langfuse_public_key", "pk")
-    monkeypatch.setattr(settings, "langfuse_secret_key", "sk")
-    tracing.get_langfuse.cache_clear()
-    monkeypatch.setattr(tracing, "get_langfuse", lambda: fake)
-
-    chunk_id = uuid.uuid4()
-    citation = RagCitation(
-        chunk_id=chunk_id,
-        document_id=uuid.uuid4(),
-        source_text="fragment",
-    )
-
-    async def fake_inner(db, *, chat_id, question, exclude_parent_message_id=None):
-        return _rag_result(answer="ответ", citations=[citation])
-
-    monkeypatch.setattr(rag, "_answer_question_inner", fake_inner)
-
-    result = await rag.answer_question(object(), chat_id=uuid.uuid4(), question="вопрос")
-
-    assert result.langfuse_trace_id == "abc"
-    assert fake.span_calls == [{"name": "rag-answer", "input": {"question": "вопрос"}}]
-    assert fake.span.updates == [{"output": {"answer": "ответ", "chunk_ids": [str(chunk_id)]}}]
 
 
 def test_get_langfuse_uses_settings_and_caches(monkeypatch) -> None:

@@ -25,7 +25,6 @@ from app.services.embeddings import embed_texts
 from app.services.llm import (
     LlmCompletionError,
     StreamDone,
-    complete_legal_answer,
     stream_legal_answer,
 )
 from app.services.stream_json import AnswerDeltaExtractor
@@ -295,51 +294,6 @@ def _update_span(span, result: RagResult) -> None:
             "answer": result.answer,
             "chunk_ids": [str(c.chunk_id) for c in result.citations],
         }
-    )
-
-
-async def answer_question(
-    db: AsyncSession,
-    *,
-    chat_id: uuid.UUID,
-    question: str,
-) -> RagResult:
-    if not tracing.langfuse_enabled():
-        return await _answer_question_inner(db, chat_id=chat_id, question=question)
-    with tracing.get_langfuse().start_as_current_span(
-        name="rag-answer", input={"question": question}
-    ) as span:
-        result = await _answer_question_inner(db, chat_id=chat_id, question=question)
-        _update_span(span, result)
-        result.langfuse_trace_id = tracing.current_trace_id()
-        return result
-
-
-async def _answer_question_inner(
-    db: AsyncSession,
-    *,
-    chat_id: uuid.UUID,
-    question: str,
-) -> RagResult:
-    prepared = await prepare_answer(db, chat_id=chat_id, question=question)
-
-    completion = await complete_legal_answer(
-        system_prompt=SYSTEM_PROMPT,
-        user_prompt=prepared.user_prompt,
-    )
-    citations = finalize_citations(completion.answer, prepared)
-    return RagResult(
-        answer=completion.answer.answer.strip(),
-        citations=citations,
-        telemetry=_telemetry(
-            prepared=prepared,
-            usage=completion.usage,
-            model_name=completion.model_name,
-            cost=completion.cost,
-            cost_currency=completion.cost_currency,
-        ),
-        raw_request=completion.raw_request,
-        raw_response=completion.raw_response,
     )
 
 
