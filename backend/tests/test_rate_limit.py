@@ -10,7 +10,7 @@ import pytest
 from app.api import deps
 from app.core import rate_limit as rate_limit_module
 from app.core.config import DEFAULT_JWT_SECRET, settings
-from app.core.rate_limit import client_ip, enforce_rate_limit
+from app.core.rate_limit import client_ip, enforce_rate_limit, rate_limit_by_ip
 from fastapi import HTTPException, Request
 
 
@@ -141,6 +141,33 @@ async def test_chat_messages_rate_limit_keys_by_user_and_configured_limit(
 
     assert exc_info.value.status_code == 429
     assert list(fake_redis.counts) == [f"rate:chat:{user.id}"]
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_by_ip_blocks_repeated_requests_from_same_client(fake_redis) -> None:
+    dependency = rate_limit_by_ip("probe", limit=1, window_seconds=60)
+
+    await dependency(_request())
+    with pytest.raises(HTTPException) as exc_info:
+        await dependency(_request())
+
+    assert exc_info.value.status_code == 429
+    assert list(fake_redis.counts) == ["rate:probe:10.0.0.5"]
+
+
+@pytest.mark.asyncio
+async def test_document_upload_rate_limit_keys_by_admin_and_configured_limit(
+    fake_redis, monkeypatch
+) -> None:
+    monkeypatch.setattr(settings, "rate_limit_documents_upload_limit", 1)
+    admin = SimpleNamespace(id=uuid.uuid4())
+
+    assert await deps.rate_limit_document_upload(admin=admin) is admin
+    with pytest.raises(HTTPException) as exc_info:
+        await deps.rate_limit_document_upload(admin=admin)
+
+    assert exc_info.value.status_code == 429
+    assert list(fake_redis.counts) == [f"rate:documents_upload:{admin.id}"]
 
 
 def test_main_rejects_bad_production_settings_at_startup() -> None:

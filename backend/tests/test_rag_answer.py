@@ -35,10 +35,11 @@ def _hit(payload, score=0.8):
 
 @pytest.fixture
 def captured(monkeypatch):
-    state = {"events": [], "prompt": None, "system": None}
+    state = {"events": [], "prompt": None, "system": None, "embed_inputs": []}
 
     async def fake_embed(texts):
         state["events"].append("embed")
+        state["embed_inputs"].append(list(texts))
         return [[0.1] * 3 for _ in texts]
 
     monkeypatch.setattr(rag, "embed_texts", fake_embed)
@@ -91,8 +92,11 @@ async def test_answer_question_history_last_n_chronological_no_duplicate(
 
     db.commit = commit_spy
 
+    search_calls: list[tuple] = []
+
     async def fake_search(query_text, embedding, *, limit):
         captured["events"].append("search")
+        search_calls.append((query_text, embedding, limit))
         return []
 
     monkeypatch.setattr(rag.qdrant_store, "search_similar", fake_search)
@@ -103,6 +107,8 @@ async def test_answer_question_history_last_n_chronological_no_duplicate(
     prompt = captured["prompt"]
     # commit happens before the slow embedding/LLM work (audit #6)
     assert captured["events"].index("commit") < captured["events"].index("embed")
+    assert captured["embed_inputs"] == [["current question"]]
+    assert search_calls == [("current question", [0.1, 0.1, 0.1], settings.rag_top_k)]
     # oldest messages beyond the limit are absent; newest kept, in order
     assert "msg-0" not in prompt and "msg-3" not in prompt
     last_kept = f"msg-{limit + 2}"

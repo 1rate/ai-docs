@@ -42,19 +42,20 @@ async def test_logout_survives_redis_and_db_failures(monkeypatch) -> None:
     assert result.detail == "Logged out"
     assert calls == [token]  # decoded once
     cookies = response.headers.getlist("set-cookie")
-    assert any("access_token=" in cookie for cookie in cookies)
-    assert any("refresh_token=" in cookie for cookie in cookies)
+    assert any("access_token=" in c and "Max-Age=0" in c for c in cookies)
+    assert any("refresh_token=" in c and "Max-Age=0" in c for c in cookies)
 
 
 async def test_logout_revokes_refresh_token_when_available(monkeypatch) -> None:
     token, _jti, _exp = create_access_token(subject="user-id", role="user")
+    db = BrokenDb()
     revoke = AsyncMock()
     monkeypatch.setattr(auth, "blacklist_access_token", AsyncMock())
     monkeypatch.setattr(auth, "revoke_refresh_token", revoke)
 
-    await auth.logout(_request(token), Response(), db=BrokenDb())
+    await auth.logout(_request(token), Response(), db=db)
 
-    revoke.assert_awaited_once()
+    revoke.assert_awaited_once_with(db, "raw-refresh")
 
 
 async def test_logout_blacklists_with_jti_and_expiry(monkeypatch) -> None:

@@ -191,6 +191,9 @@ async def test_client_cancellation_saves_no_assistant(monkeypatch) -> None:
     with pytest.raises(asyncio.CancelledError):
         await pending
 
+    assert db.commits == 1  # user question persisted before streaming
+    assert db.rollbacks == 1
+    assert [o.content for o in db.added if isinstance(o, Message)] == ["Вопрос"]
     assert not [o for o in db.added if isinstance(o, Message) and o.role == MessageRole.assistant]
 
 

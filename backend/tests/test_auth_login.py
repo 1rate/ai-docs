@@ -5,10 +5,17 @@ from unittest.mock import AsyncMock
 import pytest
 from app.api.v1 import auth
 from app.core.config import settings
-from app.core.security import DUMMY_PASSWORD_HASH, hash_password, verify_password
+from app.core.security import (
+    DUMMY_PASSWORD_HASH,
+    decode_access_token,
+    hash_password,
+    hash_token,
+    verify_password,
+)
 from app.db.session import get_db
 from app.main import app
 from app.models.enums import UserRole
+from app.models.refresh_token import RefreshToken
 from app.models.user import User
 from app.schemas.auth import LoginRequest, RegisterRequest
 from fastapi import HTTPException
@@ -69,6 +76,13 @@ def _existing_user(email="user@example.com", password="correct-password", **over
     }
     base.update(overrides)
     return SimpleNamespace(**base)
+
+
+def _cookie_value(response: Response, name: str) -> str:
+    headers = response.headers.getlist("set-cookie")
+    header = next((h for h in headers if h.startswith(f"{name}=")), None)
+    assert header is not None, headers
+    return header.split("=", 1)[1].split(";", 1)[0]
 
 
 async def test_login_unknown_email_returns_401(monkeypatch) -> None:
@@ -156,6 +170,55 @@ async def test_login_corrupt_stored_hash_is_401_not_500(monkeypatch) -> None:
 
     assert exc_info.value.status_code == 401
     issue.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_login_success_is_case_insensitive_and_sets_session_cookies() -> None:
+    user = _existing_user(email="user@example.com")
+    db = UserDb(user)
+    response = Response()
+
+    result = await auth.login(
+        LoginRequest(email="USER@Example.COM", password="correct-password"),
+        response,
+        db=db,
+    )
+
+    access_cookie = _cookie_value(response, settings.access_cookie_name)
+    refresh_cookie = _cookie_value(response, settings.refresh_cookie_name)
+    assert result.access_token == access_cookie
+    payload = decode_access_token(access_cookie)
+    assert payload["sub"] == str(user.id)
+    assert payload["role"] == UserRole.user.value
+    assert user.last_login_at is not None
+    (stored,) = db.added
+    assert isinstance(stored, RefreshToken)
+    assert stored.user_id == user.id
+    assert stored.token_hash == hash_token(refresh_cookie)
+    assert stored.token_hash != refresh_cookie
+
+
+@pytest.mark.asyncio
+async def test_register_persists_normalized_user_with_hashed_password() -> None:
+    db = UserDb(None)
+
+    result = await auth.register(
+        RegisterRequest(
+            email="Ada@Example.COM",
+            first_name="  Ada  ",
+            last_name="  Lovelace  ",
+            password="correct-password",
+        ),
+        db=db,
+    )
+
+    assert result.email == "ada@example.com"
+    assert result.first_name == "Ada"
+    assert result.last_name == "Lovelace"
+    assert result.role == UserRole.user
+    assert result.hashed_password != "correct-password"
+    assert verify_password("correct-password", result.hashed_password)
+    assert db.added == [result]
 
 
 @pytest.mark.asyncio

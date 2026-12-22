@@ -1,12 +1,16 @@
+import hashlib
 import uuid
 from io import BytesIO
 from types import SimpleNamespace
 
 import pytest
 from app.api.v1 import documents
+from app.models.document import Document
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from starlette.datastructures import Headers, UploadFile
+
+from tests.conftest import StatementSession
 
 
 def _upload(
@@ -160,11 +164,21 @@ async def test_upload_rejects_empty_file(monkeypatch) -> None:
 async def test_upload_precheck_duplicate_is_409_before_storage(monkeypatch) -> None:
     uploaded: list[str] = []
     _patch_storage(monkeypatch, uploaded=uploaded)
-    db = _HappyDb(existing=SimpleNamespace(id=uuid.uuid4()))
+    content = b"duplicate content"
+    existing = Document(
+        id=uuid.uuid4(),
+        filename="existing.pdf",
+        storage_key="k/existing.pdf",
+        file_hash=hashlib.sha256(content).hexdigest(),
+        size_bytes=len(content),
+        mime_type="application/pdf",
+        uploaded_by=uuid.uuid4(),
+    )
+    db = StatementSession({Document: [existing]})
 
     with pytest.raises(HTTPException) as error:
         await documents.upload_document(
-            file=_upload(b"duplicate content"),
+            file=_upload(content),
             db=db,
             admin=SimpleNamespace(id=uuid.uuid4()),
         )
@@ -221,7 +235,16 @@ async def test_upload_happy_path_metadata(monkeypatch) -> None:
         enqueued.append(document_id)
 
     monkeypatch.setattr(documents, "process_document_task", SimpleNamespace(delay=fake_delay))
-    db = _HappyDb()
+    unrelated = Document(
+        id=uuid.uuid4(),
+        filename="report.pdf",
+        storage_key="k/unrelated.pdf",
+        file_hash="different-content-hash",
+        size_bytes=1,
+        mime_type="application/pdf",
+        uploaded_by=uuid.uuid4(),
+    )
+    db = StatementSession({Document: [unrelated]})
     admin = SimpleNamespace(id=uuid.uuid4())
     content = b"%PDF-fake-content"
 
@@ -236,9 +259,8 @@ async def test_upload_happy_path_metadata(monkeypatch) -> None:
     assert document.uploaded_by == admin.id
     assert document.storage_key == f"{document.id}/report.pdf"
     assert document.size_bytes == len(content)
-    import hashlib
-
     assert document.file_hash == hashlib.sha256(content).hexdigest()
+    assert db.commits == 1
     assert uploaded == [document.storage_key]
     assert enqueued == [str(document.id)]
     assert deleted == []
