@@ -14,6 +14,7 @@ from app.schemas.chat import ChatCreate, ChatUpdate
 from app.schemas.message import MessageCreate, MessageTelemetry, RagCitation
 from app.services.llm import LlmCompletionError
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from tests.conftest import StatementSession
 
@@ -93,7 +94,12 @@ async def test_create_chat_normalizes_title() -> None:
     assert titled.user_id == user.id
 
 
-@pytest.mark.asyncio
+def test_chat_update_rejects_explicit_null_is_archived() -> None:
+    with pytest.raises(ValidationError):
+        ChatUpdate.model_validate({"is_archived": None})
+    assert ChatUpdate.model_validate({}).is_archived is None
+
+
 async def test_update_chat_exclude_unset_and_title_normalization() -> None:
     user = _user()
     chat = _chat(user.id, title="старый", is_archived=False)

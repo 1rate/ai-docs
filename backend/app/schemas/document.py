@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.models.enums import DocumentStatus
 
@@ -39,6 +39,13 @@ class DocumentUpdate(BaseModel):
     official_url: Optional[str] = None
     description: Optional[str] = None
     language: Optional[str] = Field(default=None, max_length=10)
+
+    @field_validator("language")
+    @classmethod
+    def reject_explicit_null(cls, value):
+        if value is None:
+            raise ValueError("null is not allowed; omit the field to keep the current value")
+        return value
 
 
 class DocumentListResponse(BaseModel):

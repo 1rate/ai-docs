@@ -24,6 +24,15 @@ class FakeRedis:
         self.expire_noop = expire_noop
         self.ttl_override = ttl_override
 
+    async def eval(self, _script: str, _numkeys: int, key: str, window: int) -> list[int]:
+        self.counts[key] = self.counts.get(key, 0) + 1
+        if key not in self.ttls and not self.expire_noop:
+            if self.ttl_override is not None:
+                self.ttls[key] = self.ttl_override
+            else:
+                self.ttls[key] = int(window)
+        return [self.counts[key], self.ttls.get(key, -1)]
+
     async def incr(self, key: str) -> int:
         self.counts[key] = self.counts.get(key, 0) + 1
         return self.counts[key]

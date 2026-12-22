@@ -22,6 +22,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "One or more dependencies are degraded"
           }
         }
       }

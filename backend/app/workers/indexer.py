@@ -187,6 +187,7 @@ async def _index_and_mark(db: AsyncSession, document: Document, doc_uuid: uuid.U
             document.error_message = str(exc)[:2000]
             await db.commit()
         logger.exception("Failed to index %s after %.1fs", doc_uuid, time.perf_counter() - started)
+        raise
 
 
 async def process_document_async(document_id: str, *, force: bool = False) -> None:

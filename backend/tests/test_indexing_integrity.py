@@ -585,6 +585,56 @@ async def test_index_document_rollback_deletes_overwritten_point_that_was_missin
 
 
 @pytest.mark.asyncio
+async def test_index_document_stale_delete_failure_restores_pre_run_vectors(monkeypatch) -> None:
+    document = _document(chunk_count=3)
+    old_rows = [_chunk_row(document.id, index, f"old {index}") for index in range(3)]
+    events: list[str] = []
+    db = FakeSession(old_rows, events)
+    client = FakeQdrantClient(events)
+    _seed_stored(client, old_rows)
+    _prepare_indexing(monkeypatch, client, chunks=["one", "two"])
+
+    removed: list[str] = []
+
+    async def failing_delete(point_ids) -> None:
+        # Delete lands partially before the failure; rollback must restore the stale point.
+        for point_id in point_ids:
+            removed.append(str(point_id))
+            client.stored.pop(str(point_id), None)
+        raise ConnectionError("qdrant delete down")
+
+    monkeypatch.setattr(qdrant_store, "delete_points", failing_delete)
+
+    with pytest.raises(ConnectionError, match="qdrant delete down"):
+        await indexing.index_document(db, document)
+
+    assert removed == [str(old_rows[2].id)]
+    for index, row in enumerate(old_rows):
+        assert client.stored[str(row.id)].payload["content"] == f"old {index}"
+
+
+@pytest.mark.asyncio
+async def test_ensure_collection_accepts_conflict_from_concurrent_creator(monkeypatch) -> None:
+    from qdrant_client.http.exceptions import UnexpectedResponse
+
+    client = FakeQdrantClient([], exists=False)
+
+    async def create_conflict(**_kwargs) -> None:
+        raise UnexpectedResponse(409, "Conflict", b"", {})
+
+    client.create_collection = create_conflict
+    monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)
+
+    await qdrant_store.ensure_collection()
+
+    assert [field for field, _ in client.payload_indexes] == [
+        "document_id",
+        "embedding_model",
+        "sparse_model",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_snapshot_points_ensures_collection_first(monkeypatch) -> None:
     client = FakeQdrantClient([])
     monkeypatch.setattr(qdrant_store, "get_qdrant_client", lambda: client)

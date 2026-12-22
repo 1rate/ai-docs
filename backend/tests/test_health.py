@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 from app.api.v1 import health
+from fastapi import Response
 
 
 class FakeSession:
@@ -63,7 +64,9 @@ def deps_ok(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_health_all_ok(deps_ok) -> None:
-    result = await health.health()
+    response = Response()
+    result = await health.health(response)
+    assert response.status_code == 200
     assert result.status == "ok"
     assert result.app == "ai-docs"
     assert result.version == "0.1.0"
@@ -89,7 +92,9 @@ async def test_health_all_ok(deps_ok) -> None:
 async def test_health_one_dependency_down_is_degraded_with_its_name(deps_ok, key, expected) -> None:
     check_name = "postgres" if key == "pg" else key
     deps_ok[key] = "fail"
-    result = await health.health()
+    response = Response()
+    result = await health.health(response)
+    assert response.status_code == 503
     assert result.status == "degraded"
     assert result.checks[check_name] == expected
     for other, value in result.checks.items():
@@ -100,7 +105,9 @@ async def test_health_one_dependency_down_is_degraded_with_its_name(deps_ok, key
 @pytest.mark.asyncio
 async def test_health_missing_bucket_is_degraded(deps_ok) -> None:
     deps_ok["minio"] = False
-    result = await health.health()
+    response = Response()
+    result = await health.health(response)
+    assert response.status_code == 503
     assert result.status == "degraded"
     assert result.checks["minio"] == "missing"
     assert result.checks["postgres"] == "ok"
@@ -114,7 +121,9 @@ async def test_health_missing_bucket_is_degraded(deps_ok) -> None:
 async def test_health_hanging_dependency_times_out(deps_ok, key, check_name) -> None:
     # H3: every check is timeout-bounded; pin the exact TimeoutError surface.
     deps_ok[key] = "hang"
-    result = await asyncio.wait_for(health.health(), timeout=10)
+    response = Response()
+    result = await asyncio.wait_for(health.health(response), timeout=10)
+    assert response.status_code == 503
     assert result.status == "degraded"
     assert result.checks[check_name] == "error: TimeoutError"
     for other, value in result.checks.items():

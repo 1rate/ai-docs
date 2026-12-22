@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Optional
@@ -80,7 +81,7 @@ async def register(
         email=body.email.lower(),
         first_name=body.first_name.strip(),
         last_name=body.last_name.strip(),
-        hashed_password=hash_password(body.password),
+        hashed_password=await asyncio.to_thread(hash_password, body.password),
         role=UserRole.user,
     )
     db.add(user)
@@ -105,7 +106,8 @@ async def login(
 ) -> TokenResponse:
     result = await db.execute(select(User).where(User.email == body.email.lower()))
     user = result.scalar_one_or_none()
-    password_valid = verify_password(
+    password_valid = await asyncio.to_thread(
+        verify_password,
         body.password,
         user.hashed_password if user is not None else DUMMY_PASSWORD_HASH,
     )

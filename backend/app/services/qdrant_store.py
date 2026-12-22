@@ -7,6 +7,7 @@ from typing import Any, Optional
 from uuid import UUID
 
 from qdrant_client import AsyncQdrantClient, models
+from qdrant_client.http.exceptions import UnexpectedResponse
 
 from app.core.config import settings
 from app.services import cache
@@ -86,16 +87,26 @@ async def ensure_collection() -> None:
         if problem is not None:
             raise RuntimeError(problem)
         return
-    await client.create_collection(
-        collection_name=settings.qdrant_collection,
-        vectors_config={
-            "dense": models.VectorParams(
-                size=settings.embedding_dimensions,
-                distance=models.Distance.COSINE,
-            )
-        },
-        sparse_vectors_config={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)},
-    )
+    try:
+        await client.create_collection(
+            collection_name=settings.qdrant_collection,
+            vectors_config={
+                "dense": models.VectorParams(
+                    size=settings.embedding_dimensions,
+                    distance=models.Distance.COSINE,
+                )
+            },
+            sparse_vectors_config={"bm25": models.SparseVectorParams(modifier=models.Modifier.IDF)},
+        )
+    except UnexpectedResponse as exc:
+        if exc.status_code != 409:
+            raise
+        # Another process won the create race; verify its schema and still run
+        # the idempotent payload-index calls in case it died before creating them.
+        info = await client.get_collection(settings.qdrant_collection)
+        problem = _collection_schema_problem(info)
+        if problem is not None:
+            raise RuntimeError(problem) from exc
     for field_name in ("document_id", "embedding_model", "sparse_model"):
         await client.create_payload_index(
             collection_name=settings.qdrant_collection,

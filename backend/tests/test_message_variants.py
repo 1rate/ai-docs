@@ -220,14 +220,27 @@ async def test_regenerate_creates_second_variant_with_own_citations(monkeypatch)
 
 async def _fake_load_history(db, *, chat_id, limit, exclude_parent_message_id=None):
     # Mirrors rag._load_history over the fake DB rows.
-    messages = list(db.messages.values())
-    if exclude_parent_message_id is not None:
-        messages = [
-            m
-            for m in messages
-            if m.parent_message_id is None or m.parent_message_id != exclude_parent_message_id
-        ]
-    return messages
+    messages = sorted(db.messages.values(), key=lambda m: m.created_at, reverse=True)
+    chosen = []
+    seen_parents = set()
+    for message in messages:
+        if exclude_parent_message_id is not None and (
+            message.parent_message_id == exclude_parent_message_id
+        ):
+            continue
+        key = (
+            ("parent", message.parent_message_id)
+            if message.parent_message_id is not None
+            else ("message", message.id)
+        )
+        if key in seen_parents:
+            continue
+        seen_parents.add(key)
+        chosen.append(message)
+        if len(chosen) == limit:
+            break
+    chosen.reverse()
+    return chosen
 
 
 @pytest.mark.asyncio
@@ -413,7 +426,6 @@ async def test_load_history_excludes_variants_only_when_parent_given() -> None:
     normal = await rag._load_history(db, chat_id=chat.id, limit=10)
     assert [m.content for m in normal] == [
         "вопрос",
-        "ответ-v1",
         "ответ-v2",
         "другой вопрос",
         "ответ на другой",

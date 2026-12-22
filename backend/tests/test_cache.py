@@ -93,7 +93,7 @@ async def test_embed_texts_cached_second_call_does_not_hit_http(fake_redis, monk
 
 
 @pytest.mark.asyncio
-async def test_embed_texts_batches_only_misses_and_keeps_input_order(
+async def test_embed_texts_multi_text_skips_cache_and_keeps_input_order(
     fake_redis, monkeypatch
 ) -> None:
     calls: list = []
@@ -103,12 +103,15 @@ async def test_embed_texts_batches_only_misses_and_keeps_input_order(
     result = await embeddings.embed_texts(["one", "two"])
 
     assert len(calls) == 2
-    assert calls[1] == ["one"]  # only the miss is sent
+    assert calls[1] == ["one", "two"]  # multi-text batches are not cached
     assert result == [_vector_for("one"), _vector_for("two")]
+    assert fake_redis.store.get(embeddings._cache_key("one")) is None
 
-    # Cached hit and fresh miss in the opposite order than requested.
     result = await embeddings.embed_texts(["three", "two", "one"])
-    assert calls[2] == ["three"]
+    assert calls[2] == ["three", "two", "one"]
+    assert fake_redis.store.get(embeddings._cache_key("three")) is None
+    # "two" was cached by the earlier single-text call and stays cached.
+    assert fake_redis.store.get(embeddings._cache_key("two")) is not None
     assert result == [_vector_for("three"), _vector_for("two"), _vector_for("one")]
 
 

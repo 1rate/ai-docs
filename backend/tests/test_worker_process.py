@@ -69,7 +69,8 @@ async def test_process_document_failure_marks_failed_with_message(session, monke
         indexer, "index_document", AsyncMock(side_effect=ValueError("boom details"))
     )
 
-    await indexer.process_document_async(str(doc.id))
+    with pytest.raises(ValueError, match="boom details"):
+        await indexer.process_document_async(str(doc.id))
 
     assert doc.status == DocumentStatus.failed
     assert doc.error_message == "boom details"
@@ -95,7 +96,8 @@ async def test_reindex_failure_keeps_ready_document_with_live_index(session, mon
         indexer, "index_document", AsyncMock(side_effect=ValueError("reindex boom"))
     )
 
-    await indexer.process_document_async(str(doc.id), force=True)
+    with pytest.raises(ValueError, match="reindex boom"):
+        await indexer.process_document_async(str(doc.id), force=True)
 
     assert doc.status == DocumentStatus.ready  # old index is still live
     assert doc.error_message == "reindex boom"
@@ -121,7 +123,8 @@ async def test_process_document_releases_lock_even_on_failure(session, monkeypat
     session.rows[Document] = [doc]
     monkeypatch.setattr(indexer, "index_document", AsyncMock(side_effect=ValueError("boom")))
 
-    await indexer.process_document_async(str(doc.id))
+    with pytest.raises(ValueError, match="boom"):
+        await indexer.process_document_async(str(doc.id))
 
     indexer._release_advisory_lock.assert_awaited_once_with(
         indexer._try_advisory_lock.return_value, doc.id

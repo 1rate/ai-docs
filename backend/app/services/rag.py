@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import tracing
 from app.core.config import settings
 from app.models.chat import Message
+from app.models.chunk import DocumentChunk
 from app.models.enums import MessageRole
 from app.schemas.message import (
     LegalAnswer,
@@ -59,24 +60,52 @@ async def _load_history(
     limit: int,
     exclude_parent_message_id: Optional[uuid.UUID] = None,
 ) -> list[Message]:
-    query = (
-        select(Message)
-        .where(Message.chat_id == chat_id)
-        .order_by(Message.created_at.desc())
-        .limit(limit)
-    )
-    if exclude_parent_message_id is not None:
-        # parent_message_id != NULL drops every assistant row, so only filter when asked.
-        query = query.where(
-            or_(
-                Message.parent_message_id.is_(None),
-                Message.parent_message_id != exclude_parent_message_id,
-            )
+    if limit <= 0:
+        return []
+    # Regenerated assistant rows share a parent. Walk newest-first in bounded
+    # pages and keep the first row per parent, so old variants cannot crowd out
+    # real history or appear as extra dialogue turns.
+    batch_size = max(limit * 4, 50)
+    offset = 0
+    chosen: list[Message] = []
+    seen_parents: set[tuple[str, uuid.UUID]] = set()
+    while len(chosen) < limit:
+        query = (
+            select(Message)
+            .where(Message.chat_id == chat_id)
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .offset(offset)
+            .limit(batch_size)
         )
-    result = await db.execute(query)
-    messages = list(result.scalars().all())
-    messages.reverse()
-    return messages
+        if exclude_parent_message_id is not None:
+            # parent_message_id != NULL drops every assistant row, so only filter when asked.
+            query = query.where(
+                or_(
+                    Message.parent_message_id.is_(None),
+                    Message.parent_message_id != exclude_parent_message_id,
+                )
+            )
+        result = await db.execute(query)
+        batch = list(result.scalars().all())
+        for message in batch:
+            # Assistant rows share their parent's id; the parent row itself is
+            # a separate message, so its key must be in a different namespace.
+            parent_key = (
+                ("parent", message.parent_message_id)
+                if message.parent_message_id is not None
+                else ("message", message.id)
+            )
+            if parent_key in seen_parents:
+                continue
+            seen_parents.add(parent_key)
+            chosen.append(message)
+            if len(chosen) == limit:
+                break
+        if len(batch) < batch_size:
+            break
+        offset += len(batch)
+    chosen.reverse()
+    return chosen
 
 
 def _format_history(messages: list[Message]) -> str:
@@ -165,8 +194,7 @@ async def prepare_answer(
         limit=settings.rag_top_k,
     )
 
-    retrieved: dict[uuid.UUID, dict] = {}
-    context_blocks: list[str] = []
+    parsed_hits: list[tuple[Any, uuid.UUID, uuid.UUID, str, dict[str, Any]]] = []
     for hit in hits:
         payload = hit.payload or {}
         chunk_raw = payload.get("chunk_id")
@@ -174,8 +202,27 @@ async def prepare_answer(
         content = payload.get("content") or ""
         if not chunk_raw or not document_raw or not content:
             continue
-        chunk_id = uuid.UUID(str(chunk_raw))
-        document_id = uuid.UUID(str(document_raw))
+        parsed_hits.append(
+            (hit, uuid.UUID(str(chunk_raw)), uuid.UUID(str(document_raw)), content, payload)
+        )
+
+    # Deleted documents can leave orphaned vectors when Qdrant cleanup failed;
+    # only chunks that still exist in Postgres may enter the prompt or citations.
+    existing_chunk_ids: set[uuid.UUID] = set()
+    if parsed_hits:
+        result = await db.execute(
+            select(DocumentChunk.id).where(
+                DocumentChunk.id.in_([chunk_id for _, chunk_id, *_ in parsed_hits])
+            )
+        )
+        existing_chunk_ids = set(result.scalars().all())
+        await db.commit()
+
+    retrieved: dict[uuid.UUID, dict] = {}
+    context_blocks: list[str] = []
+    for hit, chunk_id, document_id, content, payload in parsed_hits:
+        if chunk_id not in existing_chunk_ids:
+            continue
         score = float(hit.score) if hit.score is not None else None
         # Location is answer-time only (from the Qdrant payload): persisted
         # Citation rows keep just the source_text snapshot, so history has no

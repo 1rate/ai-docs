@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from app.core.config import settings
 from app.models.chat import Message
+from app.models.chunk import DocumentChunk
 from app.models.enums import MessageRole
 from app.schemas.message import LegalAnswer, LegalCitation
 from app.services import rag
@@ -128,6 +129,14 @@ async def test_answer_question_skips_broken_hits_and_empty_context_marker(
             _hit({"chunk_id": str(uuid.uuid4()), "content": "no document"}),
             _hit({"chunk_id": str(uuid.uuid4()), "document_id": str(uuid.uuid4()), "content": ""}),
             _hit(None),
+            # orphaned Qdrant vector: chunk row is gone from Postgres
+            _hit(
+                {
+                    "chunk_id": str(uuid.uuid4()),
+                    "document_id": str(uuid.uuid4()),
+                    "content": "stale",
+                }
+            ),
         ]
 
     monkeypatch.setattr(rag.qdrant_store, "search_similar", fake_search)
@@ -157,7 +166,7 @@ async def test_answer_question_citation_fallbacks_come_from_retrieved(
     chat_id = uuid.uuid4()
     chunk_id = uuid.uuid4()
     document_id = uuid.uuid4()
-    db = StatementSession({Message: []})
+    db = StatementSession({Message: [], DocumentChunk: [SimpleNamespace(id=chunk_id)]})
 
     async def fake_search(query_text, embedding, *, limit):
         return [

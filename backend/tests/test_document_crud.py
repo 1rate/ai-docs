@@ -8,6 +8,7 @@ from app.models.document import Document
 from app.models.enums import DocumentStatus, UserRole
 from app.schemas.document import DocumentUpdate
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from tests.conftest import StatementSession
 
@@ -123,7 +124,12 @@ async def test_update_document_changes_only_set_fields() -> None:
     assert doc.filename == "doc0.pdf"
 
 
-@pytest.mark.asyncio
+def test_document_update_rejects_explicit_null_language() -> None:
+    with pytest.raises(ValidationError):
+        DocumentUpdate.model_validate({"language": None})
+    assert DocumentUpdate.model_validate({}).language is None
+
+
 async def test_update_document_missing_is_404() -> None:
     db = StatementSession({Document: []})
     with pytest.raises(HTTPException) as exc:

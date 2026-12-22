@@ -22,7 +22,11 @@ async def embed_texts(texts: list[str]) -> list[list[float]]:
 
     cached: dict[int, list[float]] = {}
     pending: list[tuple[int, str]] = []
-    if settings.cache_enabled:
+    # Cache only single-text calls (query embeddings; a one-chunk document is
+    # harmless): caching every chunk of a large document would write tens of
+    # megabytes of vectors to Redis per upload.
+    use_cache = settings.cache_enabled and len(texts) == 1
+    if use_cache:
         for index, text in enumerate(texts):
             hit = await cache.cache_get_json(_cache_key(text))
             if isinstance(hit, list):
@@ -72,7 +76,7 @@ async def embed_texts(texts: list[str]) -> list[list[float]]:
 
     for (index, text), vector in zip(pending, vectors):
         cached[index] = vector
-        if settings.cache_enabled:
+        if use_cache:
             await cache.cache_set_json(
                 _cache_key(text), vector, settings.cache_embedding_ttl_seconds
             )

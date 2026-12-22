@@ -1,7 +1,7 @@
 import asyncio
 import time
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response, status
 from sqlalchemy import text
 
 from app.core.config import settings
@@ -16,8 +16,12 @@ CHECK_TIMEOUT_SECONDS = 3
 STARTED_AT = time.monotonic()
 
 
-@router.get("/health", response_model=HealthResponse)
-async def health() -> HealthResponse:
+@router.get(
+    "/health",
+    response_model=HealthResponse,
+    responses={503: {"description": "One or more dependencies are degraded"}},
+)
+async def health(response: Response) -> HealthResponse:
     checks = {}
 
     try:
@@ -53,6 +57,8 @@ async def health() -> HealthResponse:
         checks["minio"] = f"error: {exc.__class__.__name__}"
 
     status_value = "ok" if all(value == "ok" for value in checks.values()) else "degraded"
+    if status_value != "ok":
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
     return HealthResponse(
         status=status_value,

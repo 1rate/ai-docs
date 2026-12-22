@@ -68,13 +68,14 @@ async def index_document(db: AsyncSession, document: Document) -> int:
         for chunk in text_chunks
     ]
 
-    # Snapshot points this run is about to overwrite in place, so a DB failure
-    # below can put the old vectors back instead of leaving PG<->Qdrant split (I7).
+    stale_ids = [point_id for point_id in old_point_ids if point_id not in new_point_ids]
+    # Snapshot every old point this run may overwrite or delete, so a failure
+    # below can put the pre-run vectors back instead of leaving PG<->Qdrant split (I7).
     overwritten_ids = [point_id for point_id in point_ids if point_id in old_point_ids]
-    overwritten_snapshot = await qdrant_store.snapshot_points(overwritten_ids)
+    pre_run_snapshot = await qdrant_store.snapshot_points([*overwritten_ids, *stale_ids])
     # PG rows whose Qdrant point is already missing (pre-existing divergence):
     # this run creates the point, so rollback must delete it, not restore it.
-    snapshot_ids = {uuid.UUID(str(point.id)) for point in overwritten_snapshot}
+    snapshot_ids = {uuid.UUID(str(point.id)) for point in pre_run_snapshot}
     missing_overwritten_ids = {pid for pid in overwritten_ids if pid not in snapshot_ids}
 
     # New vectors first, so a failure below never leaves a document without vectors.
@@ -125,11 +126,12 @@ async def index_document(db: AsyncSession, document: Document) -> int:
         )
         await _mark_index_current(db, document, chunk_count=len(contents))
         await db.flush()
+        await qdrant_store.delete_points(stale_ids)
     except Exception:
         # Roll Qdrant back to the pre-run state: drop vectors created by this
-        # run and restore the ones overwritten in place.
+        # run and restore every point it overwrote or deleted.
         # Each rollback step guarded independently: a failing delete must not
-        # skip restore or mask the original DB error.
+        # skip restore or mask the original error.
         try:
             await qdrant_store.delete_points(
                 [
@@ -141,14 +143,10 @@ async def index_document(db: AsyncSession, document: Document) -> int:
         except Exception:
             logger.exception("Failed to delete new vectors for %s", document.id)
         try:
-            await qdrant_store.restore_points(overwritten_snapshot)
+            await qdrant_store.restore_points(pre_run_snapshot)
         except Exception:
-            logger.exception("Failed to restore overwritten vectors for %s", document.id)
+            logger.exception("Failed to restore pre-run vectors for %s", document.id)
         raise
-
-    await qdrant_store.delete_points(
-        [point_id for point_id in old_point_ids if point_id not in new_point_ids]
-    )
 
     document.chunk_count = len(contents)
     is_pdf = (document.mime_type or "") == "application/pdf" or document.filename.lower().endswith(

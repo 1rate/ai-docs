@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ChatCreate(BaseModel):
@@ -12,6 +12,13 @@ class ChatCreate(BaseModel):
 class ChatUpdate(BaseModel):
     title: Optional[str] = Field(default=None, max_length=500)
     is_archived: Optional[bool] = None
+
+    @field_validator("is_archived")
+    @classmethod
+    def reject_explicit_null(cls, value):
+        if value is None:
+            raise ValueError("null is not allowed; omit the field to keep the current value")
+        return value
 
 
 class ChatRead(BaseModel):
